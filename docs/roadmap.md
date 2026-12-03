@@ -9,17 +9,24 @@ What's shipped vs planned for Ratta as a general asset.
 - Search + heuristic `distill` (error→fix, workflow, convention, file-hotspot cards).
 - MCP server: **stdio** and **authenticated HTTP** (`/mcp`, `/ingest`, `/healthz`).
 - CLI: `ingest`/`ship`/`traces`/`show`/`search`/`distill`/`knowledge`/`status`/`init`.
-- Optional `ratta.config.json` + per-OS standard harness discovery.
+- Optional `ratta.config.json` + per-OS standard harness discovery; `ratta init`.
+- **`ratta install --client <claude|dsh|codex|cursor|generic>`** — one-command recall wiring
+  (stdio/HTTP; `--apply` runs `claude mcp add` / edits cordis.patch.yml idempotently).
+- **Web-chat capture** — `src/webchat.js` normalizer (unit-tested) + MV3 `extension/` +
+  `ratta ingest webchat --from <json>` for claude.ai / ChatGPT web.
+- **Codex + Cursor adapters** (EXPERIMENTAL — see Planned).
 - 100% Node-stdlib tests (`node --test`), no runtime dependencies.
 
-## Planned (each needs real sample data to avoid inventing schemas)
-- **Codex CLI adapter** — `~/.codex/sessions` JSONL (needs samples).
-- **Cursor adapter** — VS Code-fork `workspaceStorage` (sqlite `state.vscdb` + chat store).
-- **Web-chat browser extension** — MV3 content script for claude.ai / ChatGPT web that
-  posts conversations to `/ingest` (covers the cloud-chat gap; phone-native apps still
-  limited). See `capture` pattern in the README "Supported harnesses" table.
-- **`ratta install --client {claude|dsh|codex|…}`** — one-command MCP registration into
-  each agent's config (currently you add it yourself).
+## Planned
+- **Codex CLI + Cursor adapters** — shipped but **EXPERIMENTAL**: tolerant parsers built
+  from documented layouts (no real capture was available to validate). Need a pass
+  against a real `~/.codex/sessions` and `~/.cursor`/`workspaceStorage` to confirm the
+  key/shape mapping; until then they skip unknown data rather than guess.
+- **Web-chat extension hardening** — MV3 extension shipped; DOM selectors for
+  claude.ai/ChatGPT are best-effort and will drift. (Phone-native apps remain out of
+  reach without an on-device collector.)
+- **`ratta install --client`** — shipped (claude/dsh apply; codex/cursor/generic emit
+  config snippets). Auto-apply writers for more clients are future work.
 - **Pluggable distillation provider** — optionally use an LLM (local or API) for richer
   cards, instead of the built-in heuristics only.
 - **De-dup / identity across devices** — correlate the same person's sessions across

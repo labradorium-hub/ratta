@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const path = require("path");
 const { makeTrace } = require("../src/model");
 
-const ADAPTER_NAMES = ["claude", "dsh", "antigravity", "notes"];
+const ADAPTER_NAMES = ["claude", "dsh", "antigravity", "notes", "codex", "cursor"];
 const REQUIRED_EXPORTS = ["discover", "parseSession", "parseEvents"];
 
 test("adapters-contract: every adapter exports discover, parseSession, parseEvents as functions", () => {

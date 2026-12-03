@@ -41,8 +41,8 @@ doesn't have to be re-learned by another.**
 
 > **The one rule:** Ratta captures a session **wherever its transcript is written.**
 > If a harness logs to disk on a machine Ratta can read (directly or via a push/pull),
-> it's captured. Cloud-only chat apps have no local file and need the (planned)
-> browser-extension shipper.
+> it's captured. Cloud-only chat apps (claude.ai / ChatGPT) have no local file, so Ratta
+> ships an MV3 **browser extension** (`extension/`) to capture them into the hub.
 
 ---
 
@@ -52,6 +52,7 @@ doesn't have to be re-learned by another.**
 git clone https://github.com/labradorium-hub/ratta && cd ratta
 node bin/ratta.js init            # detect installed harnesses + write a starter config
 node bin/ratta.js ingest all      # capture what it found
+node bin/ratta.js install --client claude --apply   # register recall in Claude Code
 node bin/ratta.js search "how I set up the mcp server"
 node bin/ratta.js distill         # build knowledge cards
 node bin/ratta.js knowledge       # read them
@@ -117,9 +118,11 @@ export RATTA_MCP_TOKEN=<secret>                    # protects the HTTP hub
 | **DSH** (DeepSeek Harness) | `~/.dsh/sessions/…/session.v3.jsonl.zstd` | ✅ shipped |
 | **Antigravity** (VS Code/Gemini fork) | `~/.gemini/antigravity/brain/<id>/{task.md, implementation_plan.md}` | ✅ shipped (task+plan; no chat transcript exists) |
 | **Generic markdown notes** | any folder(s) of `.md` | ✅ shipped (frontmatter + heading events) |
-| **Codex CLI** | `~/.codex/sessions` | 🔜 planned (needs real samples) |
-| **Cursor** | `…/Cursor/User/workspaceStorage` | 🔜 planned (VS Code fork; sqlite) |
-| **Web chat (claude.ai / ChatGPT)** | browser | 🔜 planned (MV3 extension shipper) |
+| **Codex CLI** | `~/.codex/sessions/**/*.jsonl` | ⚠️ shipped — **EXPERIMENTAL** (tolerant parser; validate against a real capture) |
+| **Cursor** | `…/Cursor/User/workspaceStorage/*/state.vscdb` (sqlite via `node:sqlite`) | ⚠️ shipped — **EXPERIMENTAL** (best-effort key scan; validate on a real machine) |
+| **Web chat (claude.ai / ChatGPT)** | browser | ✅ shipped via MV3 extension (`extension/`) + `ratta ingest webchat --from` (DOM selectors are best-effort) |
+
+One-command recall wiring: `ratta install --client <claude|dsh|codex|cursor|generic> [--http] [--apply]`.
 
 Adapters are small, isolated modules in [`src/adapters/`](src/adapters/) — adding a
 harness = one file + fixtures + tests. See **[docs/roadmap.md](docs/roadmap.md)**.

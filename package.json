@@ -4,7 +4,9 @@
   "description": "Local-first, cross-harness memory layer for AI coding agents — capture every agent's session history and your notes, distill reusable knowledge, and serve it back over MCP + CLI, so a problem solved by one agent isn't re-learned by another.",
   "license": "MIT",
   "type": "commonjs",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "bin": {
     "ratta": "./bin/ratta.js",
     "ratta-mcp": "./bin/ratta-mcp.js"
@@ -19,17 +21,30 @@
     "docs",
     "examples",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "extension"
   ],
   "repository": {
     "type": "git",
     "url": "https://github.com/labradorium-hub/ratta.git"
   },
   "homepage": "https://github.com/labradorium-hub/ratta#readme",
-  "bugs": { "url": "https://github.com/labradorium-hub/ratta/issues" },
+  "bugs": {
+    "url": "https://github.com/labradorium-hub/ratta/issues"
+  },
   "keywords": [
-    "ai", "agents", "memory", "mcp", "knowledge", "local-first",
-    "claude-code", "codex", "cursor", "antigravity", "dsh", "self-improving"
+    "ai",
+    "agents",
+    "memory",
+    "mcp",
+    "knowledge",
+    "local-first",
+    "claude-code",
+    "codex",
+    "cursor",
+    "antigravity",
+    "dsh",
+    "self-improving"
   ],
   "author": "Ratta contributors"
 }

@@ -15,8 +15,13 @@ const dshAdapter = require("../src/adapters/dsh");
 const claudeAdapter = require("../src/adapters/claude");
 const notesAdapter = require("../src/adapters/notes");
 const antigravityAdapter = require("../src/adapters/antigravity");
+const codexAdapter = require("../src/adapters/codex");
+const cursorAdapter = require("../src/adapters/cursor");
 const config = require("../src/config");
 const paths = require("../src/adapters/_paths");
+const install = require("../src/install");
+const webchat = require("../src/webchat");
+const { spawnSync } = require("child_process");
 
 function rattaHome() {
   return process.env.RATTA_HOME || path.join(os.homedir(), ".ratta");
@@ -120,8 +125,10 @@ function help() {
 Usage: ratta <command> [options]
 
 Commands:
-  ingest [dsh|claude|notes|antigravity|all] [--dsh-root <home>] [--claude-root <home>] [--notes-root <dir>] [--antigravity-root <dir>] [--home <home>]
+  ingest [dsh|claude|notes|antigravity|codex|cursor|webchat|all] [--dsh-root <home>] [--claude-root <home>] [--notes-root <dir>] [--antigravity-root <dir>] [--codex-root <home>] [--from <file>] [--home <home>]
   ship [dsh|claude|all] --to <url> [--token <t>] [--dsh-root <home>] [--claude-root <home>]
+  init [--force]
+  install --client <claude|dsh|codex|cursor|generic> [--http|--stdio] [--url H] [--token T] [--apply]
   traces [--harness <name>] [--limit <n>]
   show <sessionId>
   search <query>
@@ -138,8 +145,8 @@ function cmdIngest(args) {
   const { flags, positional } = parseFlags(args);
   const target = positional[0] || "all";
 
-  if (!["dsh", "claude", "notes", "antigravity", "all"].includes(target)) {
-    console.error(`Unknown ingest target: ${target}. Use dsh, claude, notes, or all.`);
+  if (!["dsh", "claude", "notes", "antigravity", "codex", "cursor", "webchat", "all"].includes(target)) {
+    console.error(`Unknown ingest target: ${target}. Use dsh, claude, notes, antigravity, codex, cursor, webchat, or all.`);
     process.exit(1);
   }
 
@@ -216,8 +223,77 @@ function cmdIngest(args) {
     }
   }
 
-  console.log(`Ingested: ${dshCount} dsh, ${claudeCount} claude, ${notesCount} notes, ${agCount} antigravity (skipped ${errors.length})`);
+  let codexCount = 0;
+  if (target === "codex" || target === "all") {
+    for (const s of codexAdapter.discover(flags["codex-root"] ? [flags["codex-root"]] : null)) {
+      try { const tr = codexAdapter.parseSession(s.file); if (tr) { store.ingest(tr); codexCount++; } }
+      catch (e) { errors.push(`codex ${s.sessionId}: ${e.message}`); }
+    }
+  }
+
+  let cursorCount = 0;
+  if (target === "cursor" || target === "all") {
+    for (const s of cursorAdapter.discover(flags["cursor-root"] ? [flags["cursor-root"]] : null)) {
+      try { const tr = cursorAdapter.parseSession(s.db, { sessionId: s.sessionId }); if (tr) { store.ingest(tr); cursorCount++; } }
+      catch (e) { errors.push(`cursor ${s.sessionId}: ${e.message}`); }
+    }
+  }
+
+  let webCount = 0;
+  if (target === "webchat") {
+    const from = flags.from || flags.file;
+    if (!from) { console.error("webchat ingest needs --from <file.json> (array of {site,sessionId,messages,...})"); process.exit(1); }
+    let arr; try { arr = JSON.parse(fs.readFileSync(from, "utf8")); } catch (e) { console.error(`webchat: cannot read ${from}: ${e.message}`); process.exit(1); }
+    if (!Array.isArray(arr)) arr = [arr];
+    for (const item of arr) {
+      try { store.ingest(webchat.normalizeMessages(item.messages || [], item)); webCount++; }
+      catch (e) { errors.push(`webchat ${item.sessionId || "?"}: ${e.message}`); }
+    }
+  }
+
+  console.log(`Ingested: ${dshCount} dsh, ${claudeCount} claude, ${notesCount} notes, ${agCount} antigravity, ${codexCount} codex, ${cursorCount} cursor, ${webCount} webchat (skipped ${errors.length})`);
   for (const err of errors.slice(0, 5)) console.error(`  - ${err}`);
+}
+
+function cmdInstall(args) {
+  const { flags, positional } = parseFlags(args);
+  const client = String(flags.client || positional[0] || "").toLowerCase();
+  const CLIENTS = ["claude", "dsh", "codex", "cursor", "generic"];
+  if (!CLIENTS.includes(client)) {
+    console.error(`Usage: ratta install --client <${CLIENTS.join("|")}> [--http|--stdio] [--url H] [--token T] [--apply]`);
+    process.exit(1);
+  }
+  const cfg = config.load();
+  const reg = install.buildRegistration({
+    client,
+    transport: flags.http ? "http" : "stdio",
+    url: flags.url || cfg.hubUrl,
+    host: flags.host || cfg.hubHost,
+    port: flags.port || cfg.hubPort,
+    token: flags.token || cfg.token,
+  });
+  console.log(`ratta install --client ${client}  (${reg.kind}${flags.http ? ", http hub" : ", stdio"})\n`);
+  console.log(reg.text);
+  if (!flags.apply) { console.log("\nPrinted only — add --apply to register it."); return; }
+
+  if (client === "claude" && reg.argv) {
+    if (process.env.RATTA_INSTALL_DRYRUN === "1") { console.log("\n[dryrun] would run: " + reg.argv.join(" ")); return; }
+    const r = spawnSync(reg.argv[0], reg.argv.slice(1), { stdio: "inherit" });
+    console.log(r.status === 0 ? "\nRegistered in Claude Code." : `\n'claude mcp add' exited ${r.status}`);
+    return;
+  }
+  if (client === "dsh") {
+    const file = flags.path || process.env.RATTA_CORDIS_PATH || path.join(os.homedir(), ".dsh", "cordis.patch.yml");
+    let text = ""; try { text = fs.readFileSync(file, "utf8"); } catch {}
+    const res = install.insertCordisRow(text, reg.text, { replace: true });
+    if (!res.changed) { console.log(`\n${file}: ratta-mcp already present.`); return; }
+    if (fs.existsSync(file)) fs.copyFileSync(file, file + ".bak-" + new Date().toISOString().replace(/[:.]/g, "-"));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, res.text);
+    console.log(`\n${res.action} ratta-mcp in ${file}. Restart dsh-web to apply.`);
+    return;
+  }
+  console.log(`\nPaste the ${reg.kind} snippet above into your ${client} config.`);
 }
 
 function cmdInit(args) {
@@ -510,6 +586,7 @@ function main() {
     case "ingest": return cmdIngest(args.slice(1));
     case "ship": return cmdShip(args.slice(1));
     case "init": return cmdInit(args.slice(1));
+    case "install": return cmdInstall(args.slice(1));
     case "traces": return cmdTraces(args.slice(1));
     case "show": return cmdShow(args.slice(1));
     case "search": return cmdSearch(args.slice(1));
