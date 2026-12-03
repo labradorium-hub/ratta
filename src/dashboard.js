@@ -9,6 +9,10 @@
 // says so honestly — exactly as Beacon marks token_usage/findings "absent: unknown".
 
 const recall = require("./recall");
+const security = require("./security");
+const summaryMod = require("./summary");
+const tokensMod = require("./tokens");
+const scanMod = require("./scan");
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({
@@ -32,21 +36,45 @@ function recent(store, { harness, limit = 50 } = {}) {
     const sum = r.summary;
     const summary = typeof sum === "string" ? sum
       : (sum && typeof sum === "object" ? truncate(sum.text || sum.title || "", 200) : "");
+    // Enrich: event count + first-prompt preview (from the reconstructed trace).
+    let eventCount = r.eventCount != null ? r.eventCount : null;
+    let firstPrompt = "";
+    try {
+      const t = store.get(r.id);
+      if (eventCount == null) eventCount = (t.events || []).length;
+      const p = (t.events || []).find((e) => e.kind === "prompt");
+      firstPrompt = truncate((p && p.text) || "", 160);
+    } catch { /* trace unreadable — keep index-only fields */ }
     return {
       id: r.id, harness: r.harness, title: r.sourcePath || r.cwd || r.id,
-      cwd: r.cwd || "", model: r.model || null,
+      cwd: r.cwd || "", model: r.model || null, eventCount, firstPrompt,
       startedAt: r.startedAt || r.ingestedAt || null, summary: summary || "",
     };
   });
 }
 
-function search({ q, harness, limit = 30 } = {}) {
-  const hits = !q || !String(q).trim() ? [] : recall.searchIndex(String(q), { harness, limit });
-  return { ok: true, query: q || "", harness: harness || null,
-    hits: hits.map((h) => ({ type: h.type, id: h.id, title: h.title, score: h.score,
-      harness: (h.provenance && h.provenance.harness) || null,
-      cwd: (h.provenance && h.provenance.cwd) || "",
-      sessionId: (h.provenance && h.provenance.sessionId) || null })) };
+function search(store, { q, harness, model, kind, cwd, since, until, limit = 30 } = {}) {
+  let hits = !q || !String(q).trim() ? [] : recall.searchIndex(String(q), { harness, limit: 200 });
+  hits = hits.map((h) => ({
+    type: h.type, id: h.id, title: h.title, score: h.score,
+    harness: (h.provenance && h.provenance.harness) || null,
+    cwd: (h.provenance && h.provenance.cwd) || "",
+    sessionId: (h.provenance && h.provenance.sessionId) || null,
+  }));
+  const needTrace = model || kind || since || until || cwd;
+  if (needTrace) {
+    hits = hits.filter((h) => {
+      let t; try { t = store.get(h.sessionId || h.id); } catch { return false; }
+      if (model && !String(t.model || "").toLowerCase().includes(String(model).toLowerCase())) return false;
+      if (cwd && !String(t.cwd || "").toLowerCase().includes(String(cwd).toLowerCase())) return false;
+      if (since && String(t.startedAt) < String(since)) return false;
+      if (until && String(t.startedAt) > String(until)) return false;
+      if (kind && !(t.events || []).some((e) => e.kind === kind)) return false;
+      return true;
+    });
+  }
+  return { ok: true, query: q || "", harness: harness || null, model: model || null, kind: kind || null,
+    since: since || null, until: until || null, hits: hits.slice(0, limit) };
 }
 
 function knowledge(type) {
@@ -59,15 +87,8 @@ function knowledge(type) {
 }
 
 // Per-trace lenses (all computed from ONE reconstructed trace, Beacon-style).
-const SECURITY_RULES = [
-  { rule: "recursive-force-delete", sev: "high", re: /\brm\s+-[rRf]{1,2}\b/ },
-  { rule: "sudo / privilege escalation", sev: "medium", re: /\bsudo\b/ },
-  { rule: "force push", sev: "medium", re: /git\s+push\b[^\n]*--force(?!-with-lease)/ },
-  { rule: "pipe to shell (unreviewed)", sev: "medium", re: /(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|d)?sh\b/ },
-  { rule: "raw disk write", sev: "high", re: /\bdd\s+if=/ },
-  { rule: "broad permission change", sev: "low", re: /chmod\s+(-R\s+)?777\b/ },
-  { rule: "possible secret file", sev: "low", re: /(\.env\b|id_rsa|\.pem\b|secret|token|api[_-]?key)/i },
-];
+// Rules are single-sourced from src/security.js (re-exported for back-compat).
+const SECURITY_RULES = security.RULES;
 
 function lenses(store, id) {
   const trace = store.get(id);
@@ -75,8 +96,9 @@ function lenses(store, id) {
   const meta = { id: trace.sessionId, harness: trace.harness, cwd: trace.cwd || "",
     model: trace.model || null, startedAt: trace.startedAt, endedAt: trace.endedAt, count: ev.length };
 
-  const files = {}, tools = {}, approvals = [], failures = [], security = [];
+  const files = {}, tools = {}, mcp = {}, approvals = [], failures = [], security = [];
   let tokens = { present: false, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0, cost: 0, byModel: {} };
+  const MCP_RE = /^mcp__([^_]+)__(.+)$/; // Claude/DSH MCP naming: mcp__<server>__<tool>
 
   for (let i = 0; i < ev.length; i++) {
     const e = ev[i];
@@ -84,10 +106,19 @@ function lenses(store, id) {
     const text = String(e.text || "");
     const hay = text + " " + (e.name || "");
     if (e.kind === "file" && e.name) files[e.name] = (files[e.name] || 0) + 1;
-    if ((e.kind === "tool" || e.kind === "command")) {
-      const key = e.name || e.kind;
-      const t = tools[key] || (tools[key] = { name: key, count: 0, ok: true, last: null });
-      t.count++; if (e.ok === false) t.ok = false; t.last = e.ts || t.last;
+    // file edit target captured from meta too (some adapters record it there)
+    if (e.meta && e.meta.file && files[e.meta.file] == null) files[e.meta.file] = 0;
+    if (e.kind === "tool" || e.kind === "command") {
+      const m = MCP_RE.exec(e.name || "");
+      if (m) {
+        const key = m[1] + " · " + m[2];
+        const t = mcp[key] || (mcp[key] = { server: m[1], tool: m[2], count: 0, ok: true });
+        t.count++; if (e.ok === false) t.ok = false;
+      } else {
+        const key = e.name || e.kind;
+        const t = tools[key] || (tools[key] = { name: key, count: 0, ok: true, last: null });
+        t.count++; if (e.ok === false) t.ok = false; t.last = e.ts || t.last;
+      }
     }
     if (e.kind === "approval") approvals.push({ num, ts: e.ts, name: e.name || "approval", ok: e.ok, text: truncate(text, 500) });
     if (e.ok === false) failures.push({ num, kind: e.kind, name: e.name || "", ts: e.ts, text: truncate(text, 500) });
@@ -108,6 +139,7 @@ function lenses(store, id) {
     activity: ev.map((e, i) => ({ num: i + 1, kind: e.kind, role: e.role || null, name: e.name || null, ok: e.ok === undefined ? null : e.ok, ts: e.ts || null, text: String(e.text || "") })),
     files: Object.entries(files).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     tools: Object.values(tools).sort((a, b) => b.count - a.count),
+    mcp: Object.values(mcp).sort((a, b) => b.count - a.count),
     approvals, failures, security, tokens,
   };
 }
@@ -161,21 +193,28 @@ const SCRIPT = [
   'function ago(iso){if(!iso)return"";var d=(Date.now()-new Date(iso))/1000;if(d<60)return"just now";if(d<3600)return Math.floor(d/60)+"m ago";if(d<86400)return Math.floor(d/3600)+"h ago";return Math.floor(d/86400)+"d ago";}',
   'function item(it){var b=it.type==="knowledge"?"<span class=\\"badge k\\">knowledge</span>":"<span class=\\"badge\\">"+esc(it.harness||"?")+"</span>";',
   ' var href=it.type==="knowledge"?"/knowledge":(it.sessionId?("/session/"+encodeURIComponent(it.sessionId)):"#");',
-  ' var op="<a href=\\""+href+"\\">";',
-  ' var t=(it.score!=null?esc(it.score)+" · ":"")+esc(ago(it.startedAt||it.ingestedAt||""));',
-  ' var sm=it.summary?"<div class=\\"sum\\">"+esc(it.summary)+"</div>":"";',
-  ' return "<div class=\\"item\\"><div class=\\"top\\">"+b+op+"<code>"+esc(it.title)+"</code></a><span class=\\"t\\">"+t+"</span></div>"+sm+"</div>";}',
+  ' var bits=[];if(it.score!=null)bits.push(it.score+" match");if(it.eventCount!=null)bits.push(it.eventCount+" events");if(it.model)bits.push(esc(it.model));',
+  ' var t=bits.join(" · ")+((bits.length||it.startedAt)?" · ":"")+esc(ago(it.startedAt||it.ingestedAt||""));',
+  ' var pv=it.firstPrompt||it.summary||"";var sm=pv?"<div class=\\"sum\\">"+esc(pv)+"</div>":"";',
+  ' return "<div class=\\"item\\"><div class=\\"top\\">"+b+"<a href=\\""+href+"\\"><code>"+esc(it.title)+"</code></a><span class=\\"t\\">"+t+"</span></div>"+sm+"</div>";}',
   'function j(u){return fetch(u).then(function(r){return r.json()})}',
+  'function n(x){return (x||0).toLocaleString?((x||0).toLocaleString("en-US")):(x||0)}',
   'function stats(){return j("/api/stats").then(function(s){var c="<div class=\\"chip\\"><b>"+s.traces+"</b><span>sessions</span></div><div class=\\"chip\\"><b>"+s.knowledge+"</b><span>knowledge cards</span></div>";',
   ' s.harnesses.forEach(function(h){c+="<div class=\\"chip\\"><b>"+s.byHarness[h]+"</b><span>"+esc(h)+"</span></div>"});',
   ' $("#chips").innerHTML=c;$("#harness").innerHTML="<option value=\\"\\">all harnesses</option>"+s.harnesses.map(function(h){return "<option>"+esc(h)+"</option>"}).join("");});}',
   'function recent(){var h=$("#harness").value;j("/api/recent?limit=40"+(h?"&harness="+encodeURIComponent(h):"")).then(function(r){',
   ' r.recent.forEach(function(it){it.type="trace"});$("#recent").innerHTML=r.recent.length?r.recent.map(item).join(""):"<div class=\\"empty\\">nothing captured yet</div>";});}',
-  'function doSearch(){var q=$("#q").value.trim();if(!q){$("#results").innerHTML="";return;}var h=$("#harness").value;',
-  ' j("/api/search?q="+encodeURIComponent(q)+(h?"&harness="+encodeURIComponent(h):"")).then(function(r){',
-  ' $("#results").innerHTML="<h2>Results — "+r.hits.length+"</h2>"+(r.hits.length?r.hits.map(item).join(""):"<div class=\\"empty\\">no matches</div>");});}',
+  'function doSearch(){var q=$("#q").value.trim();if(!q){$("#results").innerHTML="";return;}',
+  ' var ps="q="+encodeURIComponent(q);var h=$("#harness").value;if(h)ps+="&harness="+encodeURIComponent(h);',
+  ' var mo=$("#model")?$("#model").value:"";if(mo)ps+="&model="+encodeURIComponent(mo);var k=$("#kind")?$("#kind").value:"";if(k)ps+="&kind="+k;',
+  ' var sn=$("#since")?$("#since").value:"";if(sn)ps+="&since="+encodeURIComponent(sn);',
+  ' j("/api/search?"+ps).then(function(r){$("#results").innerHTML="<h2>Results — "+r.hits.length+"</h2>"+(r.hits.length?r.hits.map(item).join(""):"<div class=\\"empty\\">no matches</div>");});}',
+  'function panels(){j("/api/summary").then(function(s){var el=$("#summary");if(el&&s&&s.totals)el.innerHTML="<div class=\\"chips\\"><div class=\\"chip\\"><b>"+n(s.totals.events)+"</b><span>events</span></div><div class=\\"chip\\"><b>"+n(s.failedToolEvents)+"</b><span>failed tools</span></div><div class=\\"chip\\"><b>"+n(s.deniedApprovals)+"</b><span>denied approvals</span></div></div>";});',
+  ' j("/api/tokens").then(function(t){var el=$("#tokens");if(el&&t&&t.ok){var tt=t.totals||{};var cov=(t.coverage||[]).filter(function(c){return c.reportTokens}).map(function(c){return esc(c.harness)}).join(", ")||"none";',
+  '  el.innerHTML="<div class=\\"chips\\"><div class=\\"chip\\"><b>"+n(tt.input)+"</b><span>input</span></div><div class=\\"chip\\"><b>"+n(tt.cacheRead)+"</b><span>cache read</span></div><div class=\\"chip\\"><b>"+n(tt.output)+"</b><span>output</span></div><div class=\\"chip\\"><b>"+n(tt.reasoning)+"</b><span>reasoning</span></div></div><div style=\\"color:var(--mut);font-size:12px;margin-top:6px\\">tokens reported by: "+cov+"</div>";}});',
+  ' j("/api/findings?limit=8").then(function(f){var el=$("#findings");if(el&&f&&f.ok)el.innerHTML=(f.findings&&f.findings.length)?f.findings.slice(0,8).map(function(x){return "<div class=\\"item\\"><div class=\\"top\\"><span class=\\"badge sev-"+esc(x.severity)+"\\">"+esc(x.severity)+"</span><span>"+esc(x.rule)+"</span><span class=\\"t\\"><a href=\\"/session/"+encodeURIComponent(x.sessionId)+"?tab=security\\">open "+esc(x.harness)+"</a></span></div></div>"}).join(""):"<div class=\\"empty\\">no findings across recent sessions</div>";});}',
   '$("#go").onclick=doSearch;$("#q").addEventListener("keydown",function(e){if(e.key==="Enter")doSearch()});',
-  '$("#harness").onchange=function(){$("#results").innerHTML="";recent()};stats().then(recent);',
+  '$("#harness").onchange=function(){$("#results").innerHTML="";recent()};stats();recent();panels();',
 ].join("\n");
 
 function page() {
@@ -183,8 +222,15 @@ function page() {
     topnav("home") +
     '<div class="wrap"><div class="chips" id="chips">loading…</div>' +
     '<div class="bar"><input id="q" placeholder="Search every session, note and knowledge card…" autocomplete="off">' +
+    '<input id="model" placeholder="model contains…" style="flex:0 0 160px;min-width:140px">' +
+    '<select id="kind"><option value="">any kind</option><option>prompt</option><option>response</option><option>tool</option><option>command</option><option>file</option><option>approval</option></select>' +
+    '<input id="since" type="date" style="flex:0 0 auto">' +
     '<select id="harness"><option value="">all harnesses</option></select><button id="go">Search</button></div>' +
-    '<div id="results"></div><h2>Recent sessions</h2><div id="recent"><div class="empty">loading…</div></div></div>' +
+    '<div id="results"></div>' +
+    '<h2>Summary</h2><div id="summary"><div class="empty">loading…</div></div>' +
+    '<h2>Tokens</h2><div id="tokens"></div>' +
+    '<h2>Security findings</h2><div id="findings"></div>' +
+    '<h2>Recent sessions</h2><div id="recent"><div class="empty">loading…</div></div></div>' +
     '<script>' + SCRIPT + "</script>";
   return doc("Ratta — memory", body);
 }
@@ -221,7 +267,8 @@ function knowledgePage(type) {
 // ---------- session page with lens tabs ----------
 
 const TABS = [
-  { id: "activity", label: "Activity" }, { id: "files", label: "Files" }, { id: "tools", label: "Tools / MCP" },
+  { id: "activity", label: "Activity" }, { id: "files", label: "Files" }, { id: "tools", label: "Tools" },
+  { id: "mcp", label: "MCP" },
   { id: "approvals", label: "Approvals" }, { id: "failures", label: "Failures" }, { id: "security", label: "Security" },
   { id: "tokens", label: "Tokens" },
 ];
@@ -237,6 +284,7 @@ function sessionPage(store, id, tab) {
     let n = "";
     if (t.id === "files") n = L.files.length ? " · " + L.files.length : "";
     if (t.id === "tools") n = L.tools.length ? " · " + L.tools.length : "";
+    if (t.id === "mcp") n = L.mcp.length ? " · " + L.mcp.length : "";
     if (t.id === "approvals") n = L.approvals.length ? " · " + L.approvals.length : "";
     if (t.id === "failures") n = L.failures.length ? " · " + L.failures.length : "";
     if (t.id === "security") n = L.security.length ? " · " + L.security.length : "";
@@ -260,6 +308,10 @@ function sessionPage(store, id, tab) {
     content = L.tools.length ? "<table><tr><th>Tool / command</th><th>Calls</th><th>Status</th></tr>" +
       L.tools.map((t) => "<tr><td><code>" + esc(t.name) + "</code></td><td>" + t.count + "</td><td class='" + (t.ok ? "ok" : "no") + "'>" + (t.ok ? "all ok" : "some failed") + "</td></tr>").join("") + "</table>"
       : '<div class="empty">no tools or commands used</div>';
+  } else if (tab === "mcp") {
+    content = L.mcp.length ? "<table><tr><th>Server</th><th>Tool</th><th>Calls</th><th>Status</th></tr>" +
+      L.mcp.map((t) => "<tr><td>" + esc(t.server) + "</td><td><code>" + esc(t.tool) + "</code></td><td>" + t.count + "</td><td class='" + (t.ok ? "ok" : "no") + "'>" + (t.ok ? "all ok" : "some failed") + "</td></tr>").join("") + "</table>"
+      : '<div class="empty">no MCP tool calls in this trace</div>';
   } else if (tab === "approvals") {
     content = L.approvals.length ? L.approvals.map((a) => '<div class="item"><div class="top"><span class="badge">approval</span><code>' + esc(a.name) + '</code><span class="t">#' + a.num + "</span></div>" +
       (a.text ? '<div class="sum">' + esc(a.text) + "</div>" : "") + "</div>").join("") : '<div class="empty">no approval prompts in this trace</div>';

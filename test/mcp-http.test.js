@@ -53,10 +53,10 @@ test("initialize returns protocolVersion + capabilities", async () => {
   assert.ok(body.result.capabilities);
 });
 
-test("tools/list returns the three ratta tools", async () => {
+test("tools/list returns the five ratta tools", async () => {
   const { body } = await rpc("tools/list");
   const names = body.result.tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["ratta_knowledge", "ratta_recent", "ratta_search"]);
+  assert.deepEqual(names, ["ratta_get", "ratta_knowledge", "ratta_knowledge_context", "ratta_recent", "ratta_search"]);
 });
 
 test("tools/call ratta_recent returns content blocks", async () => {
@@ -228,4 +228,9 @@ test("skills: /api/skills + /skills/SKILL.md download (public)", async () => {
   assert.match(r.headers.get("content-type") || "", /text\/markdown/);
   assert.match(r.headers.get("content-disposition") || "", /attachment/);
   assert.match(await r.text(), /^---\nname: ratta-knowledge/);
+});
+
+test("search: since filter excludes older sessions (real store path)", async () => {
+  const q = await (await fetch(base() + "/api/search?q=e&since=2099-01-01")).json();
+  assert.equal(q.hits.length, 0);
 });

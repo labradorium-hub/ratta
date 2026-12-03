@@ -5,6 +5,9 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const dashboard = require("./dashboard");
+const summaryMod = require("./summary");
+const tokensMod = require("./tokens");
+const scanMod = require("./scan");
 const share = require("./share");
 const skills = require("./skills");
 const recall = require("./recall");
@@ -136,8 +139,34 @@ function createServer({ handleMessage, token, store }) {
     if (req.method === "GET" && pathname === "/api/search") {
       const q = url.searchParams.get("q") || "";
       const harness = url.searchParams.get("harness") || undefined;
+      const model = url.searchParams.get("model") || undefined;
+      const kind = url.searchParams.get("kind") || undefined;
+      const cwd = url.searchParams.get("cwd") || undefined;
+      const since = url.searchParams.get("since") || undefined;
+      const until = url.searchParams.get("until") || undefined;
       const limit = parseInt(url.searchParams.get("limit") || "30", 10) || 30;
-      sendJson(res, 200, dashboard.search({ q, harness, limit }));
+      sendJson(res, 200, dashboard.search(store, { q, harness, model, kind, cwd, since, until, limit }));
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/summary") {
+      sendJson(res, 200, { ok: true, ...summaryMod.summary(store, {
+        harness: url.searchParams.get("harness") || undefined,
+        since: url.searchParams.get("since") || undefined,
+        until: url.searchParams.get("until") || undefined,
+      }) });
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/tokens") {
+      sendJson(res, 200, { ok: true, ...tokensMod.rollup(store, { harness: url.searchParams.get("harness") || undefined }) });
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/findings") {
+      const limit = parseInt(url.searchParams.get("limit") || "200", 10) || 200;
+      sendJson(res, 200, { ok: true, findings: scanMod.findings(store, {
+        harness: url.searchParams.get("harness") || undefined,
+        minSeverity: url.searchParams.get("min_severity") || "low",
+        limit,
+      }) });
       return;
     }
     if (req.method === "GET" && pathname === "/knowledge") {

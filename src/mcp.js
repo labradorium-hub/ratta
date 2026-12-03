@@ -2,7 +2,7 @@
 
 const { search } = require("./search");
 const { distill } = require("./distill");
-const { list, searchableTraces } = require("./store");
+const { list, searchableTraces, get } = require("./store");
 const recall = require("./recall");
 
 const TOOLS = [
@@ -40,7 +40,43 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "ratta_get",
+    description: "Fetch one captured session by id — full reconstructed trace (harness, cwd, model, timing, ordered events). Use after a search hit to read the whole session.",
+    inputSchema: {
+      type: "object",
+      properties: { sessionId: { type: "string", description: "The session id from a search/recent hit" } },
+      required: ["sessionId"],
+    },
+  },
+  {
+    name: "ratta_knowledge_context",
+    description: "Return the most relevant distilled knowledge cards for a task (small, to inject as context). Ranks cards by overlap with the query.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Task/question to find relevant knowledge for" },
+        type: { type: "string", description: "Optional card type filter" },
+        limit: { type: "number", description: "Max cards (default 5)" },
+      },
+      required: ["query"],
+    },
+  },
 ];
+
+// Tiny scorer for knowledge_context: token overlap over title+body+tags.
+function rankCards(cards, query) {
+  const toks = String(query || "").toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2);
+  return cards
+    .map((c) => {
+      const hay = (c.title + " " + c.body + " " + (c.tags || []).join(" ")).toLowerCase();
+      let s = 0; for (const t of toks) if (hay.includes(t)) s++;
+      return { c, s };
+    })
+    .filter((x) => x.s > 0)
+    .sort((a, b) => b.s - a.s)
+    .map((x) => ({ type: x.c.type, title: x.c.title, body: x.c.body, tags: x.c.tags, confidence: x.c.confidence }));
+}
 
 /**
  * Handle a JSON-RPC request object and return a response object.
@@ -89,6 +125,18 @@ function handleMessage(obj) {
         result = Array.isArray(args.traces) ? distill(args.traces) : recall.storedKnowledge(args.type);
       } else if (toolName === "ratta_recent") {
         result = list({ harness: args.harness, limit: args.limit });
+      } else if (toolName === "ratta_get") {
+        const t = get(args.sessionId);
+        result = {
+          harness: t.harness, sessionId: t.sessionId, cwd: t.cwd, model: t.model,
+          startedAt: t.startedAt, endedAt: t.endedAt, count: (t.events || []).length,
+          events: (t.events || []).map((e) => ({ kind: e.kind, role: e.role, name: e.name, ts: e.ts, ok: e.ok, text: e.text })),
+        };
+      } else if (toolName === "ratta_knowledge_context") {
+        let cards = recall.loadKnowledge();
+        if (args.type) cards = cards.filter((c) => c.type === args.type);
+        const ranked = rankCards(cards, args.query);
+        result = Number.isFinite(args.limit) && args.limit >= 0 ? ranked.slice(0, args.limit) : ranked.slice(0, 5);
       } else {
         return {
           jsonrpc: "2.0",

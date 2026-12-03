@@ -78,4 +78,29 @@ function generate(cards, { type, minConfidence = 0 } = {}) {
   return { count: list.length, perCard, bundle: bundleSkill(list) };
 }
 
-module.exports = { generate, cardToSkill, bundleSkill, slugify, safeName, frontmatter };
+// A Beacon-style multi-runtime plugin bundle: one skill + manifests for
+// Claude / Cursor / Gemini + an mcp.json that points at the Ratta MCP server.
+function pluginBundle(cards, { name = "ratta-knowledge" } = {}) {
+  const b = bundleSkill(cards, { name });
+  const mcp = JSON.stringify({ mcpServers: { ratta: { command: "node", args: ["ratta-mcp.js"] } } }, null, 2);
+  const plugin = JSON.stringify(
+    { name: b.name, description: "Ratta knowledge — your agents' accumulated memory, as an Agent Skill.", version: "0.1.0", author: { name: "Ratta" } },
+    null, 2
+  );
+  const cursor = JSON.stringify({ name: b.name, mcpServers: { ratta: { command: "node", args: ["ratta-mcp.js"] } } }, null, 2);
+  const gemini = JSON.stringify({ name: b.name, contextFileName: "GEMINI.md", mcpServers: { ratta: { command: "node", args: ["ratta-mcp.js"] } } }, null, 2);
+  const readme = "# Ratta knowledge plugin\n\nBundle skill `skills/" + b.name + "/SKILL.md` (" + cards.length +
+    " cards) + `mcp.json` wiring the Ratta MCP server.\n\n- Claude: install the skill into `~/.claude/skills/" + b.name + "/` and add `mcp.json`.\n- Cursor: `cursor.json`. Gemini: `gemini-extension.json`.\n";
+  const files = {};
+  files["skills/" + b.name + "/SKILL.md"] = b.markdown;
+  files[".claude-plugin/plugin.json"] = plugin;
+  files["plugin.json"] = plugin;
+  files["mcp.json"] = mcp;
+  files[".mcp.json"] = mcp;
+  files["cursor.json"] = cursor;
+  files["gemini-extension.json"] = gemini;
+  files["README.md"] = readme;
+  return { name: b.name, files };
+}
+
+module.exports = { generate, cardToSkill, bundleSkill, slugify, safeName, frontmatter, pluginBundle };

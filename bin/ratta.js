@@ -132,7 +132,7 @@ Commands:
   init [--force]
   install --client <claude|dsh|codex|cursor|generic> [--http|--stdio] [--url H] [--token T] [--apply]
   share <sessionId> [--label L] [--base URL]    # read-only share link  |  shares  |  unshare <code>
-  skills export [--out DIR] [--per-card] [--type T] [--min-confidence C]   |  skills list
+  skills [export|install|plugin|list] [--out DIR] [--dest DIR] [--per-card] [--type T] [--min-confidence C]
   traces [--harness <name>] [--limit <n>]
   show <sessionId>
   search <query>
@@ -306,7 +306,35 @@ function cmdSkills(args) {
     console.log("\nWrite them:  ratta skills export [--out DIR] [--per-card] [--type T] [--min-confidence C]");
     return;
   }
-  if (sub !== "export") { console.error("Usage: ratta skills [export|list] [--out DIR] [--per-card] [--type T] [--min-confidence C]"); process.exit(1); }
+  if (sub === "install") {
+    const roots = flags.dest ? [flags.dest] : [path.join(os.homedir(), ".claude", "skills"), path.join(os.homedir(), ".agents", "skills")];
+    const b = gen.bundle;
+    const written = [];
+    for (const root of roots) {
+      const dir = path.join(root, b.name);
+      fs.mkdirSync(dir, { recursive: true });
+      const f = path.join(dir, "SKILL.md");
+      if (fs.existsSync(f) && fs.readFileSync(f, "utf8") !== b.markdown) fs.copyFileSync(f, f + ".bak-" + Date.now());
+      fs.writeFileSync(f, b.markdown);
+      written.push(f);
+    }
+    console.log("installed skill → " + written.join("\n               "));
+    return;
+  }
+  if (sub === "plugin") {
+    const dest = flags.out || "ratta-plugin";
+    const pb = skills.pluginBundle(cards);
+    let n = 0;
+    for (const rel of Object.keys(pb.files)) {
+      const p = path.join(dest, rel);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, pb.files[rel]);
+      n++;
+    }
+    console.log("wrote plugin bundle (" + n + " files) → " + path.resolve(dest));
+    return;
+  }
+  if (sub !== "export") { console.error("Usage: ratta skills [export|install|plugin|list] [--out DIR] [--dest DIR] [--per-card] [--type T] [--min-confidence C]"); process.exit(1); }
 
   const dest = flags.out || "ratta-skills";
   const items = flags["per-card"] ? gen.perCard : [gen.bundle];

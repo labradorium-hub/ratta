@@ -15,17 +15,19 @@ describe("mcp", () => {
     assert.equal(response.result.serverInfo.version, "0.1.0");
   });
 
-  it("tools/list returns three tools with inputSchema", () => {
+  it("tools/list returns the ratta tools with inputSchema", () => {
     const response = handleMessage({ method: "tools/list", id: 2 });
     assert.equal(response.jsonrpc, "2.0");
     assert.equal(response.id, 2);
     assert.ok(Array.isArray(response.result.tools));
-    assert.equal(response.result.tools.length, 3);
+    assert.equal(response.result.tools.length, 5);
 
     const names = response.result.tools.map((t) => t.name);
     assert.ok(names.includes("ratta_search"));
     assert.ok(names.includes("ratta_knowledge"));
     assert.ok(names.includes("ratta_recent"));
+    assert.ok(names.includes("ratta_get"));
+    assert.ok(names.includes("ratta_knowledge_context"));
 
     for (const tool of response.result.tools) {
       assert.ok(tool.inputSchema);
