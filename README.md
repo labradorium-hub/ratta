@@ -1,4 +1,4 @@
-<p align="center"><img src="brand/ratta-128.png" width="128" height="128" alt="Ratta"></p>
+<p align="center"><img src="brand/ratta-banner-1280x640.png" width="100%" alt="Ratta — local-first memory for your AI agents"></p>
 
 # Ratta
 
