@@ -35,7 +35,7 @@ What's shipped vs planned for Ratta as a general asset.
   cards, instead of the built-in heuristics only.
 - **De-dup / identity across devices** — correlate the same person's sessions across
   machines (shared vault / repo push already overlaps content).
-- **Dashboard** — browse/search traces + cards in the browser (Beacon-style).
+- **Dashboard** — browse/search traces + knowledge cards in the browser.
 - **Retention & export** — prune policy, JSONL export/import, redaction hooks.
 
 ## Non-goals
