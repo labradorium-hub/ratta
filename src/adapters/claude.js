@@ -43,9 +43,9 @@ function parseEvents(text, { sessionId, cwd, sourcePath }) {
     if (!obj || typeof obj !== "object") continue;
 
     const type = obj.type;
-    const ts = obj.timestamp ? new Date(obj.timestamp).getTime() : undefined;
+    const ts = obj.timestamp ? new Date(obj.timestamp).getTime() : 0;
 
-    if (ts != null) {
+    if (ts != null && ts !== 0) {
       if (minTs === null || ts < minTs) {
         minTs = ts;
         startedAt = obj.timestamp;
@@ -188,4 +188,13 @@ function parse(file) {
   });
 }
 
-module.exports = { parseEvents, discover, parse };
+/**
+ * Alias for parse() — reads a session file and returns a Trace.
+ * @param {string} file
+ * @returns {object} Trace
+ */
+function parseSession(file) {
+  return parse(file);
+}
+
+module.exports = { parseEvents, discover, parse, parseSession };

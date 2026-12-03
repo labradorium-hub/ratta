@@ -142,6 +142,7 @@ function parseEvents(text, { sessionId, sourcePath, cwd, startedAt, endedAt }) {
     kind: "meta",
     role: "system",
     text: title,
+    ts: 0,
     meta: { title, tags },
   });
 
@@ -152,6 +153,7 @@ function parseEvents(text, { sessionId, sourcePath, cwd, startedAt, endedAt }) {
       kind: "prompt",
       role: "user",
       text: section.content,
+      ts: 0,
       meta: { heading: section.heading, level: section.level },
     });
   }
@@ -197,4 +199,13 @@ function parseFile(filePath) {
   }
 }
 
-module.exports = { discover, parseEvents, parseFile };
+/**
+ * Alias for parseFile() — reads a session file and returns a Trace.
+ * @param {string} filePath
+ * @returns {object|null} Trace or null
+ */
+function parseSession(filePath) {
+  return parseFile(filePath);
+}
+
+module.exports = { discover, parseEvents, parseFile, parseSession };
