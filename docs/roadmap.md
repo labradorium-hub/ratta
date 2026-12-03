@@ -26,6 +26,16 @@ What's shipped vs planned for Ratta as a general asset.
 - **Share links** — stable read-only session URLs (`/s/<code>`) via `ratta share`, the
   dashboard "Copy share link" button, or `POST /api/share`; `ratta shares` / `ratta unshare`
   manage them (stored in `~/.ratta/shares.json`).
+- **Beacon-parity pass** (tested against agent-beacon's real source): an aggregate **summary**
+  (`/api/summary` — events/failed-tools/denied-approvals/top tools·commands·files/by-kind·model),
+  a global **token rollup + coverage honesty** (`/api/tokens` — which harnesses actually report
+  tokens, derived not hardcoded), richer **search filters** (model / event-kind / cwd / since /
+  until), session **event-count + first-prompt** in the list, an **MCP-tool split** lens
+  (`mcp__<server>__<tool>`), a broader **16-rule security** scan with a **cross-session findings**
+  endpoint (`/api/findings`), `ratta skills install|plugin` (drop-in `~/.claude/skills` +
+  a Beacon-style multi-runtime plugin bundle), and the `ratta_get` / `ratta_knowledge_context`
+  MCP tools. All aggregate rollups read **precomputed per-trace index aggregates**
+  (`src/aggregate.js`) so the overview is ~0.1s over 850+ traces, not a full re-read.
 - 100% Node-stdlib tests (`node --test`), no runtime dependencies.
 
 ## Planned
@@ -50,6 +60,19 @@ What's shipped vs planned for Ratta as a general asset.
   read path); add optional token-gated or signed share links + retention before any public
   exposure.
 - **Retention & export** — prune policy, JSONL export/import, redaction hooks.
+
+## Where Ratta deliberately differs from agent-beacon
+Beacon is a much larger, partly-enterprise product; Ratta is a zero-dependency local rival and
+does NOT fake these (they need hosted services or a 20× codebase): Beacon Cloud forwarding +
+OTel collector + SIEM destination packs (Splunk/Datadog/Elastic/Sentinel/…), the policy-
+enforcement seam, the `intel.beacon.sh` MCP/skill reputation index, cross-runtime session
+*handoff*, git-commit↔session linking, ~27 harness adapters (Ratta ships 6: DSH, Claude Code,
+Codex, Cursor, Antigravity, notes + web-chat), and a **strictly sandboxed custom-lens system**
+with a versioned `beacon.lens.v1` data contract. Beacon's *distillation* is LLM-backed via a
+paid external evaluator; Ratta's is local heuristics (the roadmap's "pluggable distillation
+provider" would close that gap with a local model). On the local dashboard/CLI surface that
+Ratta targets, the **Beacon-parity pass** above now matches the day-to-day features (summary,
+tokens + coverage, lenses, security findings, skills→plugin, share links, search).
 
 ## Non-goals
 - Not a vector DB (substring/token recall is the default; embeddings are optional later).
