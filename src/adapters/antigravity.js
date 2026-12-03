@@ -106,8 +106,8 @@ function parseFiles(input) {
   const taskMeta = input.taskMeta || {};
   const planMeta = input.planMeta || {};
 
-  const taskTime = parseMetaTime(taskMeta.updatedAt);
-  const planTime = parseMetaTime(planMeta.updatedAt);
+  const taskTime = parseMetaTime(taskMeta.updatedAt) || 0;
+  const planTime = parseMetaTime(planMeta.updatedAt) || 0;
 
   const firstHeading = (md) => ((/^#\s+(.+)$/m.exec(md) || [])[1] || "").trim();
 
@@ -120,10 +120,10 @@ function parseFiles(input) {
       meta: { artifact: "implementation_plan", summary: planMeta.summary || null, heading: firstHeading(planText) } });
   }
   for (const a of input.artifacts || []) {
-    events.push({ kind: "file", name: a, ts: null, meta: { artifact: true } });
+    events.push({ kind: "file", name: a, ts: 0, meta: { artifact: true } });
   }
 
-  const times = [taskTime, planTime].filter((t) => t != null);
+  const times = [taskTime, planTime].filter((t) => t != null && t !== 0);
   const startedAt = times.length ? new Date(Math.min(...times)).toISOString() : "1970-01-01T00:00:00.000Z";
   const endedAt = times.length ? new Date(Math.max(...times)).toISOString() : "1970-01-01T00:00:00.000Z";
   const model = taskMeta.model || planMeta.model || "unknown";
@@ -138,6 +138,21 @@ function parseFiles(input) {
     model,
     events,
   });
+}
+
+/**
+ * Parse raw events/text into a Trace. Thin wrapper around parseFiles for
+ * contract compatibility with other adapters.
+ * @param {string|object} rawEvents - JSON text or input object
+ * @param {{sessionId?: string, cwd?: string, sourcePath?: string}} [meta]
+ * @returns {object} Trace
+ */
+function parseEvents(rawEvents, meta = {}) {
+  if (typeof rawEvents === "string") {
+    // Treat as task text for simplicity
+    return parseFiles({ ...meta, taskText: rawEvents });
+  }
+  return parseFiles({ ...meta, ...rawEvents });
 }
 
 const MD = new Set(["task.md", "implementation_plan.md"]);
@@ -176,4 +191,4 @@ function safeRead(f) {
 // alias so both require styles work in tests
 function parseFile(dir) { return parseSession(dir); }
 
-module.exports = { discover, parseFiles, parseSession, parseFile, parseMetaTime, resolveBrainRoot };
+module.exports = { discover, parseEvents, parseFiles, parseSession, parseFile, parseMetaTime, resolveBrainRoot };

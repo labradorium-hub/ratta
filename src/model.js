@@ -45,13 +45,18 @@ function makeTrace(fields) {
         `makeTrace: event at index ${i} has invalid role "${ev.role}". Must be one of: ${VALID_ROLES.join(", ")}`
       );
     }
+    if (ev.ts === null || ev.ts === undefined) {
+      throw new Error(
+        `makeTrace: event at index ${i} has invalid ts (must be a finite number, got ${ev.ts === null ? "null" : "undefined"})`
+      );
+    }
     return Object.freeze({
       kind: ev.kind,
       role: ev.role || undefined,
       name: ev.name || undefined,
       text: ev.text || undefined,
       ok: ev.ok !== undefined ? ev.ok : undefined,
-      ts: ev.ts !== undefined ? ev.ts : undefined,
+      ts: ev.ts,
       meta: ev.meta !== undefined ? ev.meta : undefined,
     });
   });

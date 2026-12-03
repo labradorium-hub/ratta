@@ -67,8 +67,8 @@ function parseEvents(text, { sessionId, cwd, sourcePath } = {}) {
 
     const type = obj.type;
     const data = obj.data || {};
-    const ts = Number.isFinite(Number(obj.time)) ? Number(obj.time) : undefined;
-    if (ts !== undefined) track(ts);
+    const ts = Number.isFinite(Number(obj.time)) ? Number(obj.time) : 0;
+    if (ts !== 0) track(ts);
 
     switch (type) {
       case 'session':
@@ -264,4 +264,13 @@ function parse(file) {
   return parseEvents(text, { sessionId, cwd: slugToCwd(slug), sourcePath: file });
 }
 
-module.exports = { parseEvents, discover, parse, slugToCwd };
+/**
+ * Alias for parse() — reads a session file and returns a Trace.
+ * @param {string} file
+ * @returns {object} Trace
+ */
+function parseSession(file) {
+  return parse(file);
+}
+
+module.exports = { parseEvents, discover, parse, parseSession, slugToCwd };
