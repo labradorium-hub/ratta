@@ -28,10 +28,16 @@ function stats(store) {
 }
 
 function recent(store, { harness, limit = 50 } = {}) {
-  return store.entries({ harness, limit }).map((r) => ({
-    id: r.id, harness: r.harness, cwd: r.cwd || "", model: r.model || null,
-    startedAt: r.startedAt || r.ingestedAt || null, summary: truncate(r.summary, 200),
-  }));
+  return store.entries({ harness, limit }).map((r) => {
+    const sum = r.summary;
+    const summary = typeof sum === "string" ? sum
+      : (sum && typeof sum === "object" ? truncate(sum.text || sum.title || "", 200) : "");
+    return {
+      id: r.id, harness: r.harness, title: r.sourcePath || r.cwd || r.id,
+      cwd: r.cwd || "", model: r.model || null,
+      startedAt: r.startedAt || r.ingestedAt || null, summary: summary || "",
+    };
+  });
 }
 
 function search({ q, harness, limit = 30 } = {}) {
