@@ -41,7 +41,7 @@ const HARNESS_LABELS = {
   codex: "Codex CLI",
   antigravity: "Antigravity",
   cursor: "Cursor",
-  notes: "Markdown notes (KEDB / memory / docs)",
+  notes: "Markdown notes / knowledge folders (any .md tree you point it at)",
 };
 
 function detect() {

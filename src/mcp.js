@@ -8,7 +8,7 @@ const recall = require("./recall");
 const TOOLS = [
   {
     name: "ratta_search",
-    description: "Search past agent sessions and distilled knowledge across every captured harness (DSH, Claude Code, and your KEDB / cross-device memory / training-corpus notes). Returns ranked hits with source-session provenance.",
+    description: "Search past agent sessions and distilled knowledge across every captured harness (DSH, Claude Code, Codex, Cursor, Antigravity, web chat, and your markdown notes / knowledge folders). Returns ranked hits with source-session provenance.",
     inputSchema: {
       type: "object",
       properties: {
