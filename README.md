@@ -118,7 +118,7 @@ export RATTA_MCP_TOKEN=<secret>                    # protects the HTTP hub
 | **DSH** (DeepSeek Harness) | `~/.dsh/sessions/…/session.v3.jsonl.zstd` | ✅ shipped |
 | **Antigravity** (VS Code/Gemini fork) | `~/.gemini/antigravity/brain/<id>/{task.md, implementation_plan.md}` | ✅ shipped (task+plan; no chat transcript exists) |
 | **Generic markdown notes** | any folder(s) of `.md` | ✅ shipped (frontmatter + heading events) |
-| **Codex CLI** | `~/.codex/sessions/**/*.jsonl` | ⚠️ shipped — **EXPERIMENTAL** (tolerant parser; validate against a real capture) |
+| **Codex CLI** | `~/.codex/sessions/YYYY/MM-DD/rollout-*.jsonl` | ✅ shipped — **validated** against a real Codex capture (session_meta / event_msg / response_item; numeric ts; model+cwd extracted) |
 | **Cursor** | `…/Cursor/User/workspaceStorage/*/state.vscdb` (sqlite via `node:sqlite`) | ⚠️ shipped — **EXPERIMENTAL** (best-effort key scan; validate on a real machine) |
 | **Web chat (claude.ai / ChatGPT)** | browser | ✅ shipped via MV3 extension (`extension/`) + `ratta ingest webchat --from` (DOM selectors are best-effort) |
 

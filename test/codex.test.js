@@ -8,7 +8,7 @@ const FIX = path.join(__dirname, "fixtures", "codex");
 test("codex: parseSession extracts prompt/response/tool with numeric ts + meta cwd/model", () => {
   const t = codex.parseSession(path.join(FIX, "rollout-sess-1.jsonl"));
   assert.equal(t.harness, "codex");
-  assert.equal(t.sessionId, "rollout-sess-1");
+  assert.equal(t.sessionId, "sess-1");
   assert.equal(t.cwd, "/home/u/proj");
   assert.equal(t.model, "gpt-5-codex");
   const kinds = t.events.map((e) => e.kind);

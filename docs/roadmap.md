@@ -18,10 +18,12 @@ What's shipped vs planned for Ratta as a general asset.
 - 100% Node-stdlib tests (`node --test`), no runtime dependencies.
 
 ## Planned
-- **Codex CLI + Cursor adapters** — shipped but **EXPERIMENTAL**: tolerant parsers built
-  from documented layouts (no real capture was available to validate). Need a pass
-  against a real `~/.codex/sessions` and `~/.cursor`/`workspaceStorage` to confirm the
-  key/shape mapping; until then they skip unknown data rather than guess.
+- **Codex CLI adapter** — shipped and **VALIDATED** against a real `~/.codex/sessions`
+  capture (ran Codex 0.173 against a local OpenAI-compatible `/responses` provider).
+- **Cursor adapter** — shipped but **EXPERIMENTAL**: the VS Code-fork storage layout
+  (`workspaceStorage/*/state.vscdb` via `node:sqlite`) is confirmed by mechanism (real DB
+  opens + ItemTable scan + graceful skip), but the exact chat key/shape mapping still needs
+  a real Cursor conversation to lock down.
 - **Web-chat extension hardening** — MV3 extension shipped; DOM selectors for
   claude.ai/ChatGPT are best-effort and will drift. (Phone-native apps remain out of
   reach without an on-device collector.)

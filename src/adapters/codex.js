@@ -117,7 +117,7 @@ function discover(roots) {
 
 function parseSession(file, meta = {}) {
   const lines = [];
-  let cwd, model, startedAt;
+  let cwd, model, startedAt, session_id;
   try {
     for (const raw of fs.readFileSync(file, "utf8").split("\n")) {
       if (!raw.trim()) continue;
@@ -125,14 +125,15 @@ function parseSession(file, meta = {}) {
       const p = obj.payload || obj;
       if ((p.type || obj.type || "") === "session_meta") {
         if (p.cwd) cwd = p.cwd; if (obj.cwd) cwd = obj.cwd;
-        if (p.model) model = p.model; if (obj.model) model = obj.model;
+        if (p.session_id || p.id) session_id = p.session_id || p.id;
         const t = obj.timestamp || p.timestamp; if (t) startedAt = t;
       }
+      if (!model && (obj.model || p.model)) model = obj.model || p.model; // real codex records model on response lines
       lines.push(obj);
     }
   } catch { return null; }
   return parseEvents(lines, {
-    sessionId: meta.sessionId || path.basename(file).replace(/\.jsonl$/, ""),
+    sessionId: meta.sessionId || session_id || path.basename(file).replace(/\.jsonl$/, ""),
     sourcePath: file, cwd, model, startedAt,
   });
 }
