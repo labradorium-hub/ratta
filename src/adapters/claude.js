@@ -83,6 +83,23 @@ function parseEvents(text, { sessionId, cwd, sourcePath }) {
 
       if (message.model) model = message.model;
 
+      // Real per-message token accounting (Claude records usage inline).
+      if (message.usage) {
+        const u = message.usage;
+        events.push({
+          kind: "meta", name: "token_usage", ts, meta: {
+            usage: {
+              input: u.input_tokens || 0,
+              output: u.output_tokens || 0,
+              cacheRead: u.cache_read_input_tokens || 0,
+              cacheWrite: u.cache_creation_input_tokens || 0,
+              reasoning: (u.output_tokens_details && u.output_tokens_details.thinking_tokens) || 0,
+            },
+            model: message.model || null,
+          },
+        });
+      }
+
       const content = message.content;
 
       if (typeof content === "string") {

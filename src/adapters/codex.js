@@ -64,7 +64,24 @@ function eventFromLine(line, i, base) {
   if (type === "command" || type === "exec") {
     return { kind: "command", name: String(p.cmd || p.command || "exec"), ok: true, ts, text: String(p.cmd || p.command || "") };
   }
-  return null; // session_meta / unknown -> skip
+  // Codex records per-turn token deltas as a token_usage_record event.
+  if (type === "token_usage_record") {
+    const uu = p.usage || {};
+    return {
+      kind: "meta", name: "token_usage", ts, meta: {
+        usage: {
+          input: uu.input_tokens || 0,
+          output: uu.output_tokens || 0,
+          cacheRead: uu.cached_input_tokens || 0,
+          cacheWrite: uu.cache_write_input_tokens || 0,
+          reasoning: uu.reasoning_output_tokens || 0,
+          total: uu.total_tokens || 0,
+        },
+        model: p.model || line.model || undefined,
+      },
+    };
+  }
+  return null; // session_meta / token_count (cumulative) / unknown -> skip
 }
 
 /**

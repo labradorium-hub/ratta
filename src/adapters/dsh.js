@@ -98,6 +98,20 @@ function parseEvents(text, { sessionId, cwd, sourcePath } = {}) {
             events.push({ kind: 'response', role: 'assistant', text: b.text, ts });
           }
         }
+        if (data.usage) {
+          const uu = data.usage;
+          events.push({
+            kind: 'meta', name: 'token_usage', ts, meta: {
+              usage: {
+                input: uu.inputTokens || 0,
+                output: uu.outputTokens || 0,
+                cacheRead: uu.cacheReadTokens || uu.cache_read_tokens || 0,
+                total: uu.totalTokens || (uu.inputTokens || 0) + (uu.outputTokens || 0),
+              },
+              model: data.model || (msg.source && msg.source.model) || null,
+            },
+          });
+        }
         break;
       }
 

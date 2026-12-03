@@ -204,3 +204,18 @@ test("dashboard: lenses() computes per-trace views", () => {
   assert.ok(Array.isArray(L.activity) && L.activity[0].kind === "prompt");
   assert.equal(L.tokens.present, false); // no token telemetry captured
 });
+
+// --- share links ---
+test("share: POST /api/share mints a code; GET /s/<code> renders the session", async () => {
+  const r = await fetch(base() + "/api/share", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: "s1" }),
+  });
+  const j = await r.json();
+  assert.equal(r.status, 200);
+  assert.ok(j.ok && j.code && /\/s\//.test(j.url));
+  const page = await (await fetch(base() + "/s/" + j.code)).text();
+  assert.match(page, /shared view/i);
+  const miss = await fetch(base() + "/s/zzzzzzzzzz");
+  assert.equal(miss.status, 404);
+});

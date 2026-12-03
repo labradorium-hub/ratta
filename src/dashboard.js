@@ -76,7 +76,7 @@ function lenses(store, id) {
     model: trace.model || null, startedAt: trace.startedAt, endedAt: trace.endedAt, count: ev.length };
 
   const files = {}, tools = {}, approvals = [], failures = [], security = [];
-  let tokens = { present: false, input: 0, output: 0, cost: 0, byModel: {} };
+  let tokens = { present: false, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0, cost: 0, byModel: {} };
 
   for (let i = 0; i < ev.length; i++) {
     const e = ev[i];
@@ -94,9 +94,13 @@ function lenses(store, id) {
     for (const r of SECURITY_RULES) if (r.re.test(hay)) security.push({ num, kind: e.kind, rule: r.rule, sev: r.sev, text: truncate(text, 300) });
     if (e.meta && e.meta.usage) {
       const u = e.meta.usage; tokens.present = true;
-      tokens.input += u.input_tokens || u.input || 0; tokens.output += u.output_tokens || u.output || 0; tokens.cost += u.cost_usd || u.cost || 0;
-      const m = e.meta.model || "unknown"; const b = tokens.byModel[m] || (tokens.byModel[m] = { input: 0, output: 0, cost: 0 });
-      b.input += u.input_tokens || u.input || 0; b.output += u.output_tokens || u.output || 0; b.cost += u.cost_usd || u.cost || 0;
+      const inp = u.input || 0, out = u.output || 0, cr = u.cacheRead || 0, cw = u.cacheWrite || 0, re = u.reasoning || 0;
+      const tot = u.total || (inp + cr + cw + out);
+      tokens.input += inp; tokens.output += out; tokens.cacheRead += cr; tokens.cacheWrite += cw; tokens.reasoning += re; tokens.total += tot;
+      tokens.cost += u.cost_usd || u.cost || 0;
+      const mo = e.meta.model || meta.model || "unknown";
+      const b = tokens.byModel[mo] || (tokens.byModel[mo] = { input: 0, output: 0, cacheRead: 0, total: 0 });
+      b.input += inp; b.output += out; b.cacheRead += cr; b.total += tot;
     }
   }
   return {
@@ -264,17 +268,38 @@ function sessionPage(store, id, tab) {
       L.security.map((s) => '<tr><td class="sev-' + s.sev + '">' + s.sev + "</td><td>" + esc(s.rule) + '</td><td>#' + s.num + " " + esc(s.kind) + "</td><td><code>" + esc(truncate(s.text, 160)) + "</code></td></tr>").join("") + "</table>"
       : '<div class="empty">no risky patterns detected (heuristic scan)</div>';
   } else if (tab === "tokens") {
+    const n = (x) => (x || 0).toLocaleString("en-US");
     content = L.tokens.present
-      ? '<p>Totals — in <b>' + L.tokens.input + "</b> · out <b>" + L.tokens.output + "</b> · cost <b>$" + L.tokens.cost.toFixed(4) + "</b></p><table><tr><th>Model</th><th>In</th><th>Out</th><th>Cost</th></tr>" +
-        Object.entries(L.tokens.byModel).map(([mo, v]) => "<tr><td>" + esc(mo) + "</td><td>" + v.input + "</td><td>" + v.output + "</td><td>$" + v.cost.toFixed(4) + "</td></tr>").join("") + "</table>"
+      ? '<div class="chips">' +
+          '<div class="chip"><b>' + n(L.tokens.input) + "</b><span>input</span></div>" +
+          '<div class="chip"><b>' + n(L.tokens.cacheRead) + "</b><span>cache read</span></div>" +
+          '<div class="chip"><b>' + n(L.tokens.cacheWrite) + "</b><span>cache write</span></div>" +
+          '<div class="chip"><b>' + n(L.tokens.output) + "</b><span>output</span></div>" +
+          (L.tokens.reasoning ? '<div class="chip"><b>' + n(L.tokens.reasoning) + "</b><span>reasoning</span></div>" : "") +
+          '<div class="chip"><b>' + n(L.tokens.total) + "</b><span>total</span></div></div>" +
+          '<table><tr><th>Model</th><th>Input</th><th>Cache read</th><th>Output</th><th>Total</th></tr>' +
+          Object.entries(L.tokens.byModel).map(([mo, v]) => "<tr><td>" + esc(mo) + "</td><td>" + n(v.input) + "</td><td>" + n(v.cacheRead) + "</td><td>" + n(v.output) + "</td><td>" + n(v.total) + "</td></tr>").join("") +
+          "</table>" + '<p class="empty" style="text-align:left;border:0;padding:12px 0">Cost is not recorded by the harness (Ratta never estimates it).</p>'
       : '<div class="empty">Token telemetry is not captured for this harness (Ratta stores prompts/responses/tools, not per-event token counts).</div>';
   }
 
-  const head = '<div class="wrap"><a href="/">← all sessions</a>' +
+  const opts = arguments[3] || {};
+  const banner = opts.shared
+    ? '<div style="font-size:12px;color:#8fe3c0;background:#24403a;border:1px solid #2f5a4f;border-radius:8px;padding:7px 11px;margin-bottom:12px">Read-only shared view — a stable link to this session.</div>'
+    : "";
+  const shareBar =
+    '<div style="margin:2px 0 14px">' +
+    '<button id="shr" style="background:var(--rust);border:0;color:#fff;border-radius:9px;padding:6px 12px;font-size:13px;cursor:pointer">Copy share link</button>' +
+    '<input id="slink" readonly style="margin-left:8px;width:360px;max-width:55%;background:var(--panel);border:1px solid var(--line);color:var(--amber);border-radius:8px;padding:6px 10px;font:13px ui-monospace,monospace" hidden></div>';
+  const script =
+    "<script>(function(){var id=" + JSON.stringify(m.id) + ";var sb=document.getElementById('shr');var si=document.getElementById('slink');if(!sb)return;" +
+    "sb.onclick=function(){sb.textContent='…';fetch('/api/share',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:id})})" +
+    ".then(function(r){return r.json()}).then(function(j){si.value=j.url;si.hidden=false;si.focus();si.select();sb.textContent='Link ready (copied)'});};})();</script>";
+  const head = '<div class="wrap">' + banner + '<a href="/">← all sessions</a>' +
     '<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin:8px 0"><span class="badge">' + esc(m.harness) + "</span>" +
     "<b>" + esc(m.id) + "</b>" + (m.model ? '<span style="color:var(--mut);font-size:13px">· ' + esc(m.model) + "</span>" : "") +
     '<span style="color:var(--mut);font-size:12px;margin-left:auto">' + m.count + " events · " + esc(m.startedAt) + "</span></div>" +
-    '<div style="color:var(--mut);font-size:13px;margin-bottom:6px">cwd <code>' + esc(m.cwd) + "</code></div>" + tabsHtml + content + "</div>";
+    '<div style="color:var(--mut);font-size:13px;margin-bottom:6px">cwd <code>' + esc(m.cwd) + "</code></div>" + shareBar + tabsHtml + content + "</div>" + script;
   return doc("Ratta — " + m.harness + " · " + m.id, topnav("home") + head);
 }
 

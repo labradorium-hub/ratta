@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const dashboard = require("./dashboard");
+const share = require("./share");
 
 // NOTE: No long-lived SSE. This transport uses request/response JSON only,
 // consistent with the MCP Streamable-HTTP spec's simplified mode.
@@ -149,6 +150,34 @@ function createServer({ handleMessage, token, store }) {
       const id = decodeURIComponent(pathname.slice("/session/".length));
       const tab = url.searchParams.get("tab") || "activity";
       sendHtml(res, dashboard.sessionPage(store, id, tab));
+      return;
+    }
+
+    // Share links: stable read-only session URLs at /s/<code>, minted via /api/share.
+    if (req.method === "GET" && pathname.startsWith("/s/")) {
+      const code = decodeURIComponent(pathname.slice("/s/".length));
+      const sid = share.resolve(code);
+      if (!sid) {
+        res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" });
+        res.end('<!doctype html><meta charset="utf-8"><title>Link not found</title><body style="font:15px system-ui;background:#22151f;color:#f6e7d4;padding:40px"><h1>Link not found</h1><p>This shared link does not exist (it may have been removed).</p><a href="/" style="color:#ffb057">← Ratta</a></body>');
+        return;
+      }
+      const tab = url.searchParams.get("tab") || "activity";
+      sendHtml(res, dashboard.sessionPage(store, sid, tab, { shared: true, code }));
+      return;
+    }
+    if (req.method === "POST" && pathname === "/api/share") {
+      let body = {};
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch { sendJson(res, 400, { ok: false, error: "bad json" }); return; }
+      if (!body.sessionId) { sendJson(res, 400, { ok: false, error: "sessionId required" }); return; }
+      const base = "http://" + (req.headers.host || "localhost");
+      const s = share.create(String(body.sessionId), { label: body.label || "", base });
+      sendJson(res, 200, { ok: true, ...s });
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/shares") {
+      const base = "http://" + (req.headers.host || "localhost");
+      sendJson(res, 200, { ok: true, shares: share.list().map((x) => ({ ...x, url: base + "/s/" + x.code })) });
       return;
     }
 

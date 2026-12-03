@@ -18,6 +18,7 @@ const antigravityAdapter = require("../src/adapters/antigravity");
 const codexAdapter = require("../src/adapters/codex");
 const cursorAdapter = require("../src/adapters/cursor");
 const config = require("../src/config");
+const share = require("../src/share");
 const paths = require("../src/adapters/_paths");
 const install = require("../src/install");
 const webchat = require("../src/webchat");
@@ -129,6 +130,7 @@ Commands:
   ship [dsh|claude|all] --to <url> [--token <t>] [--dsh-root <home>] [--claude-root <home>]
   init [--force]
   install --client <claude|dsh|codex|cursor|generic> [--http|--stdio] [--url H] [--token T] [--apply]
+  share <sessionId> [--label L] [--base URL]    # read-only share link  |  shares  |  unshare <code>
   traces [--harness <name>] [--limit <n>]
   show <sessionId>
   search <query>
@@ -253,6 +255,36 @@ function cmdIngest(args) {
 
   console.log(`Ingested: ${dshCount} dsh, ${claudeCount} claude, ${notesCount} notes, ${agCount} antigravity, ${codexCount} codex, ${cursorCount} cursor, ${webCount} webchat (skipped ${errors.length})`);
   for (const err of errors.slice(0, 5)) console.error(`  - ${err}`);
+}
+
+function shareBase(flags) {
+  if (flags && flags.base) return String(flags.base).replace(/\/+$/, "");
+  if (process.env.RATTA_SHARE_BASE) return process.env.RATTA_SHARE_BASE.replace(/\/+$/, "");
+  const cfg = config.load();
+  if (cfg.hubUrl) return String(cfg.hubUrl).replace(/\/+$/, "");
+  return "http://" + (cfg.hubHost || "127.0.0.1") + ":" + (Number(cfg.hubPort) || 8791);
+}
+
+function cmdShare(args) {
+  const { flags, positional } = parseFlags(args);
+  if (flags.list || args[0] === "list") {
+    const base = shareBase(flags);
+    const rows = share.list();
+    if (!rows.length) return console.log("no shares yet");
+    for (const s of rows) console.log("  " + s.code + "  " + s.sessionId + "  " + (s.label || "") + "  " + base + "/s/" + s.code);
+    return;
+  }
+  const base = shareBase(flags);
+  const sid = positional[0];
+  if (!sid) { console.error("Usage: ratta share <sessionId> [--label L] [--base URL]\n       ratta shares   |   ratta unshare <code>"); process.exit(1); }
+  const s = share.create(sid, { label: flags.label || "", base });
+  console.log((s.reused ? "existing" : "new") + " share link:\n  " + s.url + "\n  (code " + s.code + ")");
+}
+
+function cmdUnshare(args) {
+  const code = args[0];
+  if (!code) { console.error("Usage: ratta unshare <code>"); process.exit(1); }
+  console.log(share.remove(code) ? "unshared " + code : "no share " + code);
 }
 
 function cmdInstall(args) {
@@ -587,6 +619,9 @@ function main() {
     case "ship": return cmdShip(args.slice(1));
     case "init": return cmdInit(args.slice(1));
     case "install": return cmdInstall(args.slice(1));
+    case "share": return cmdShare(args.slice(1));
+    case "shares": return cmdShare(["--list"]);
+    case "unshare": return cmdUnshare(args.slice(1));
     case "traces": return cmdTraces(args.slice(1));
     case "show": return cmdShow(args.slice(1));
     case "search": return cmdSearch(args.slice(1));
