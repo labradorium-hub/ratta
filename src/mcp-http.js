@@ -4,6 +4,7 @@ const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const dashboard = require("./dashboard");
 
 // NOTE: No long-lived SSE. This transport uses request/response JSON only,
 // consistent with the MCP Streamable-HTTP spec's simplified mode.
@@ -49,6 +50,15 @@ function sendJson(res, status, body) {
     "Content-Length": Buffer.byteLength(payload, "utf8"),
   });
   res.end(payload);
+}
+
+function sendHtml(res, html) {
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(html, "utf8"),
+    "Cache-Control": "no-store",
+  });
+  res.end(html);
 }
 
 /**
@@ -102,19 +112,43 @@ function createServer({ handleMessage, token, store }) {
       return;
     }
 
+    // GET / — the read-only web dashboard (beacon-style: stats + search + sessions).
     if (req.method === "GET" && pathname === "/") {
-      const s = store.status ? store.status() : { traces: 0 };
-      const html =
-        `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">` +
-        `<title>Ratta</title><link rel=icon href=/favicon.ico><link rel=apple-touch-icon href=/icon.png>` +
-        `<body style="font:16px/1.5 system-ui;background:#22151f;color:#f6e7d4;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box">` +
-        `<div style="text-align:center;max-width:34rem"><img src=/icon.png width=128 height=128 alt=Ratta style="border-radius:28px;box-shadow:0 12px 40px rgba(0,0,0,.45)">` +
-        `<h1 style="margin:18px 0 4px;font-weight:650">Ratta</h1>` +
-        `<p style="margin:0;opacity:.85">Local-first memory for your AI agents — <b>${s.traces}</b> sessions in the brain.</p>` +
-        `<p style="opacity:.55;margin-top:22px;font-size:.9rem">endpoints <code>/mcp</code> · <code>/ingest</code> · <code>/healthz</code></p>` +
-        `</div></body>`;
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html) });
-      res.end(html);
+      sendHtml(res, dashboard.page());
+      return;
+    }
+
+    // Dashboard JSON APIs + server-rendered session view (unauthenticated read path,
+    // consistent with the LAN-trust model; the /mcp + /ingest API stays token-gated).
+    if (req.method === "GET" && pathname === "/api/stats") {
+      sendJson(res, 200, dashboard.stats(store));
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/recent") {
+      const harness = url.searchParams.get("harness") || undefined;
+      const limit = parseInt(url.searchParams.get("limit") || "50", 10) || 50;
+      sendJson(res, 200, { ok: true, harness: harness || null, recent: dashboard.recent(store, { harness, limit }) });
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/search") {
+      const q = url.searchParams.get("q") || "";
+      const harness = url.searchParams.get("harness") || undefined;
+      const limit = parseInt(url.searchParams.get("limit") || "30", 10) || 30;
+      sendJson(res, 200, dashboard.search({ q, harness, limit }));
+      return;
+    }
+    if (req.method === "GET" && pathname === "/knowledge") {
+      sendHtml(res, dashboard.knowledgePage(url.searchParams.get("type") || undefined));
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/knowledge") {
+      sendJson(res, 200, dashboard.knowledge(url.searchParams.get("type") || undefined));
+      return;
+    }
+    if (req.method === "GET" && pathname.startsWith("/session/")) {
+      const id = decodeURIComponent(pathname.slice("/session/".length));
+      const tab = url.searchParams.get("tab") || "activity";
+      sendHtml(res, dashboard.sessionPage(store, id, tab));
       return;
     }
 

@@ -142,3 +142,65 @@ test("API still requires auth (POST /mcp without token -> 401)", async () => {
   });
   assert.equal(res.status, 401);
 });
+
+// --- read-only dashboard (unauthenticated) ---
+test("dashboard: GET / serves the app shell", async () => {
+  const res = await fetch(base() + "/");
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /Ratta/);
+  assert.match(html, /Recent sessions/);
+});
+
+test("dashboard: /api/stats returns counts + per-harness", async () => {
+  const j = await (await fetch(base() + "/api/stats")).json();
+  assert.equal(j.ok, true);
+  assert.equal(typeof j.traces, "number");
+  assert.ok(j.traces >= 1);
+  assert.ok(j.byHarness && j.byHarness.notes >= 1); // fixture "s1" is a notes trace
+});
+
+test("dashboard: /api/recent lists the ingested session (no token needed)", async () => {
+  const j = await (await fetch(base() + "/api/recent")).json();
+  assert.ok(j.recent.some((r) => r.id === "s1" && r.harness === "notes"));
+});
+
+test("dashboard: /api/search finds fixture text; empty query -> []", async () => {
+  const hit = await (await fetch(base() + "/api/search?q=purple+otter")).json();
+  assert.ok(hit.hits.length >= 1);
+  const empty = await (await fetch(base() + "/api/search?q=")).json();
+  assert.deepEqual(empty.hits, []);
+});
+
+test("dashboard: /session/<id> renders events; unknown id -> not-found", async () => {
+  const ok = await (await fetch(base() + "/session/s1")).text();
+  assert.match(ok, /the purple otter fact about s1/);
+  const bad = await (await fetch(base() + "/session/does-not-exist")).text();
+  assert.match(bad, /not found/i);
+});
+
+test("dashboard: session lens tabs render without error", async () => {
+  for (const tab of ["activity", "files", "tools", "approvals", "failures", "security", "tokens"]) {
+    const res = await fetch(base() + "/session/s1?tab=" + tab);
+    assert.equal(res.status, 200, "tab " + tab);
+    const html = await res.text();
+    assert.match(html, /Files|Activity|Tokens/); // has the tab chrome
+  }
+});
+
+test("dashboard: /knowledge (HTML) and /api/knowledge (JSON) are public", async () => {
+  const h = await fetch(base() + "/knowledge");
+  assert.equal(h.status, 200);
+  assert.match(await h.text(), /Knowledge cards/);
+  const j = await (await fetch(base() + "/api/knowledge")).json();
+  assert.equal(j.ok, true);
+  assert.ok(Array.isArray(j.cards));
+});
+
+test("dashboard: lenses() computes per-trace views", () => {
+  const dash = require("../src/dashboard");
+  const L = dash.lenses(store, "s1");
+  assert.equal(L.meta.harness, "notes");
+  assert.ok(Array.isArray(L.activity) && L.activity[0].kind === "prompt");
+  assert.equal(L.tokens.present, false); // no token telemetry captured
+});

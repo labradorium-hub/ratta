@@ -1,0 +1,275 @@
+"use strict";
+// Read-only web dashboard for the Ratta hub — modeled on agent-beacon's dashboard:
+// a session browser + full-text search + a per-trace set of "lens" tabs that each
+// answer one question about the SAME trace (Activity, Files, Tools/MCP, Approvals,
+// Failures, Security, Tokens), plus a Knowledge browser. Served unauthenticated on
+// the LAN-trust read path (the /mcp + /ingest API stays token-gated). Zero deps.
+//
+// Where Ratta doesn't capture a signal (per-event token usage, skills), the lens
+// says so honestly — exactly as Beacon marks token_usage/findings "absent: unknown".
+
+const recall = require("./recall");
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
+  }[c]));
+}
+function truncate(s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n) + "…" : s; }
+
+// ---------- data ----------
+
+function stats(store) {
+  const s = store.status();
+  const byHarness = {};
+  for (const r of store.entries({})) byHarness[r.harness] = (byHarness[r.harness] || 0) + 1;
+  return { ok: true, traces: s.traces, knowledge: s.knowledge, lastIngest: s.lastIngest,
+    byHarness, harnesses: Object.keys(byHarness).sort() };
+}
+
+function recent(store, { harness, limit = 50 } = {}) {
+  return store.entries({ harness, limit }).map((r) => ({
+    id: r.id, harness: r.harness, cwd: r.cwd || "", model: r.model || null,
+    startedAt: r.startedAt || r.ingestedAt || null, summary: truncate(r.summary, 200),
+  }));
+}
+
+function search({ q, harness, limit = 30 } = {}) {
+  const hits = !q || !String(q).trim() ? [] : recall.searchIndex(String(q), { harness, limit });
+  return { ok: true, query: q || "", harness: harness || null,
+    hits: hits.map((h) => ({ type: h.type, id: h.id, title: h.title, score: h.score,
+      harness: (h.provenance && h.provenance.harness) || null,
+      cwd: (h.provenance && h.provenance.cwd) || "",
+      sessionId: (h.provenance && h.provenance.sessionId) || null })) };
+}
+
+function knowledge(type) {
+  let cards = recall.loadKnowledge();
+  if (type) cards = cards.filter((c) => c.type === type);
+  return { ok: true, cards: cards.map((c) => ({
+    id: c.id, type: c.type, title: c.title, body: c.body || "",
+    tags: c.tags || [], confidence: c.confidence || null, sources: c.sources || [],
+  })) };
+}
+
+// Per-trace lenses (all computed from ONE reconstructed trace, Beacon-style).
+const SECURITY_RULES = [
+  { rule: "recursive-force-delete", sev: "high", re: /\brm\s+-[rRf]{1,2}\b/ },
+  { rule: "sudo / privilege escalation", sev: "medium", re: /\bsudo\b/ },
+  { rule: "force push", sev: "medium", re: /git\s+push\b[^\n]*--force(?!-with-lease)/ },
+  { rule: "pipe to shell (unreviewed)", sev: "medium", re: /(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|d)?sh\b/ },
+  { rule: "raw disk write", sev: "high", re: /\bdd\s+if=/ },
+  { rule: "broad permission change", sev: "low", re: /chmod\s+(-R\s+)?777\b/ },
+  { rule: "possible secret file", sev: "low", re: /(\.env\b|id_rsa|\.pem\b|secret|token|api[_-]?key)/i },
+];
+
+function lenses(store, id) {
+  const trace = store.get(id);
+  const ev = trace.events || [];
+  const meta = { id: trace.sessionId, harness: trace.harness, cwd: trace.cwd || "",
+    model: trace.model || null, startedAt: trace.startedAt, endedAt: trace.endedAt, count: ev.length };
+
+  const files = {}, tools = {}, approvals = [], failures = [], security = [];
+  let tokens = { present: false, input: 0, output: 0, cost: 0, byModel: {} };
+
+  for (let i = 0; i < ev.length; i++) {
+    const e = ev[i];
+    const num = i + 1;
+    const text = String(e.text || "");
+    const hay = text + " " + (e.name || "");
+    if (e.kind === "file" && e.name) files[e.name] = (files[e.name] || 0) + 1;
+    if ((e.kind === "tool" || e.kind === "command")) {
+      const key = e.name || e.kind;
+      const t = tools[key] || (tools[key] = { name: key, count: 0, ok: true, last: null });
+      t.count++; if (e.ok === false) t.ok = false; t.last = e.ts || t.last;
+    }
+    if (e.kind === "approval") approvals.push({ num, ts: e.ts, name: e.name || "approval", ok: e.ok, text: truncate(text, 500) });
+    if (e.ok === false) failures.push({ num, kind: e.kind, name: e.name || "", ts: e.ts, text: truncate(text, 500) });
+    for (const r of SECURITY_RULES) if (r.re.test(hay)) security.push({ num, kind: e.kind, rule: r.rule, sev: r.sev, text: truncate(text, 300) });
+    if (e.meta && e.meta.usage) {
+      const u = e.meta.usage; tokens.present = true;
+      tokens.input += u.input_tokens || u.input || 0; tokens.output += u.output_tokens || u.output || 0; tokens.cost += u.cost_usd || u.cost || 0;
+      const m = e.meta.model || "unknown"; const b = tokens.byModel[m] || (tokens.byModel[m] = { input: 0, output: 0, cost: 0 });
+      b.input += u.input_tokens || u.input || 0; b.output += u.output_tokens || u.output || 0; b.cost += u.cost_usd || u.cost || 0;
+    }
+  }
+  return {
+    ok: true, meta,
+    activity: ev.map((e, i) => ({ num: i + 1, kind: e.kind, role: e.role || null, name: e.name || null, ok: e.ok === undefined ? null : e.ok, ts: e.ts || null, text: String(e.text || "") })),
+    files: Object.entries(files).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+    tools: Object.values(tools).sort((a, b) => b.count - a.count),
+    approvals, failures, security, tokens,
+  };
+}
+
+// ---------- shared chrome (server-side HTML) ----------
+
+const CSS = [
+  ":root{--bg:#22151f;--panel:#2d1d29;--line:#3a2833;--ink:#f6e7d4;--mut:#c9a99a;--amber:#ffb057;--rust:#e0673a;--green:#8fe3c0;--blue:#7aa2ff;--red:#ff6b6b}",
+  "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}",
+  "a{color:var(--amber);text-decoration:none}a:hover{text-decoration:underline}",
+  "header{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid var(--line);background:linear-gradient(100deg,#2d1d29,#3a2320)}",
+  "header img{width:40px;height:40px;border-radius:10px}header h1{font-size:18px;margin:0;font-weight:700}header .tag{color:var(--mut);font-size:12px}",
+  "nav.top{display:flex;gap:18px;padding:0 22px;border-bottom:1px solid var(--line);background:#251823;font-size:14px}",
+  "nav.top a{padding:12px 2px;color:var(--mut)}nav.top a.on{color:var(--amber);border-bottom:2px solid var(--amber)}",
+  ".wrap{max-width:1000px;margin:0 auto;padding:22px}",
+  ".chips{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px}.chip{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;min-width:92px}",
+  ".chip b{display:block;font-size:22px;color:var(--amber)}.chip span{font-size:12px;color:var(--mut)}",
+  ".bar{display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap}.bar input,.bar select{background:var(--panel);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:14px}",
+  ".bar input{flex:1;min-width:200px}.bar button{background:var(--rust);border:0;color:#fff;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer}",
+  "h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:22px 0 10px}",
+  ".item{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:8px}.item .top{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}",
+  ".badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#4a2a3a;color:var(--amber);letter-spacing:.03em}.badge.k{background:#24403a;color:var(--green)}",
+  ".item .t{font-size:12px;color:var(--mut);margin-left:auto}.item .sum{margin-top:6px;font-size:13px;opacity:.85;word-break:break-word}.item code{font-size:12px;color:var(--mut);word-break:break-all}",
+  ".empty{color:var(--mut);padding:22px;text-align:center;border:1px dashed var(--line);border-radius:12px}footer{color:var(--mut);font-size:12px;text-align:center;padding:22px;border-top:1px solid var(--line);margin-top:30px}",
+  "table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:600;font-size:12px;text-transform:uppercase}",
+  ".tabs{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 18px}.tabs a{padding:7px 13px;border:1px solid var(--line);border-radius:999px;color:var(--mut);font-size:13px;background:var(--panel)}.tabs a.on{color:#1b1119;background:var(--amber);border-color:var(--amber);font-weight:700}",
+  ".ev{border-left:3px solid var(--line);padding:8px 14px;margin:10px 0;background:var(--panel);border-radius:0 10px 10px 0}.ev .h{font-size:12px;color:var(--mut);margin-bottom:4px}.ev .h b{color:var(--ink)}",
+  ".ev pre{white-space:pre-wrap;word-break:break-word;margin:0;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;max-height:360px;overflow:auto}",
+  ".sev-high{color:var(--red)}.sev-medium{color:var(--amber)}.sev-low{color:var(--mut)}.ok{color:var(--green)}.no{color:var(--red)}",
+].join("\n");
+
+function topnav(active) {
+  const t = (href, id, label) => '<a href="' + href + '"' + (active === id ? ' class="on"' : "") + ">" + label + "</a>";
+  return '<nav class="top">' + t("/", "home", "Overview") + t("/knowledge", "knowledge", "Knowledge") +
+    t("/knowledge?type=error_fix", "error_fix", "Error fixes") + t("/knowledge?type=workflow", "workflow", "Workflows") + "</nav>";
+}
+function headerBar() {
+  return '<header><img src="/icon.png" alt="Ratta"><div><h1>Ratta</h1><div class="tag">local-first memory for your AI agents</div></div></header>';
+}
+function doc(title, body) {
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>' + esc(title) + '</title><link rel="icon" href="/favicon.ico"><style>' + CSS + "</style></head><body>" +
+    headerBar() + body + '<footer>Ratta · read-only dashboard · /healthz · /mcp · /ingest</footer></body></html>';
+}
+
+// ---------- overview page (client JS is backtick-free, embedded safely) ----------
+
+const SCRIPT = [
+  'var $=function(s){return document.querySelector(s)};',
+  'var esc=function(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return c==="&"?"&amp;":c==="<"?"&lt;":c===">"?"&gt;":"&quot;"})};',
+  'function ago(iso){if(!iso)return"";var d=(Date.now()-new Date(iso))/1000;if(d<60)return"just now";if(d<3600)return Math.floor(d/60)+"m ago";if(d<86400)return Math.floor(d/3600)+"h ago";return Math.floor(d/86400)+"d ago";}',
+  'function item(it){var b=it.type==="knowledge"?"<span class=\\"badge k\\">knowledge</span>":"<span class=\\"badge\\">"+esc(it.harness||"?")+"</span>";',
+  ' var href=it.type==="knowledge"?"/knowledge":(it.sessionId?("/session/"+encodeURIComponent(it.sessionId)):"#");',
+  ' var op="<a href=\\""+href+"\\">";',
+  ' var t=(it.score!=null?esc(it.score)+" · ":"")+esc(ago(it.startedAt||it.ingestedAt||""));',
+  ' var sm=it.summary?"<div class=\\"sum\\">"+esc(it.summary)+"</div>":"";',
+  ' return "<div class=\\"item\\"><div class=\\"top\\">"+b+op+"<code>"+esc(it.title)+"</code></a><span class=\\"t\\">"+t+"</span></div>"+sm+"</div>";}',
+  'function j(u){return fetch(u).then(function(r){return r.json()})}',
+  'function stats(){return j("/api/stats").then(function(s){var c="<div class=\\"chip\\"><b>"+s.traces+"</b><span>sessions</span></div><div class=\\"chip\\"><b>"+s.knowledge+"</b><span>knowledge cards</span></div>";',
+  ' s.harnesses.forEach(function(h){c+="<div class=\\"chip\\"><b>"+s.byHarness[h]+"</b><span>"+esc(h)+"</span></div>"});',
+  ' $("#chips").innerHTML=c;$("#harness").innerHTML="<option value=\\"\\">all harnesses</option>"+s.harnesses.map(function(h){return "<option>"+esc(h)+"</option>"}).join("");});}',
+  'function recent(){var h=$("#harness").value;j("/api/recent?limit=40"+(h?"&harness="+encodeURIComponent(h):"")).then(function(r){',
+  ' r.recent.forEach(function(it){it.type="trace"});$("#recent").innerHTML=r.recent.length?r.recent.map(item).join(""):"<div class=\\"empty\\">nothing captured yet</div>";});}',
+  'function doSearch(){var q=$("#q").value.trim();if(!q){$("#results").innerHTML="";return;}var h=$("#harness").value;',
+  ' j("/api/search?q="+encodeURIComponent(q)+(h?"&harness="+encodeURIComponent(h):"")).then(function(r){',
+  ' $("#results").innerHTML="<h2>Results — "+r.hits.length+"</h2>"+(r.hits.length?r.hits.map(item).join(""):"<div class=\\"empty\\">no matches</div>");});}',
+  '$("#go").onclick=doSearch;$("#q").addEventListener("keydown",function(e){if(e.key==="Enter")doSearch()});',
+  '$("#harness").onchange=function(){$("#results").innerHTML="";recent()};stats().then(recent);',
+].join("\n");
+
+function page() {
+  const body =
+    topnav("home") +
+    '<div class="wrap"><div class="chips" id="chips">loading…</div>' +
+    '<div class="bar"><input id="q" placeholder="Search every session, note and knowledge card…" autocomplete="off">' +
+    '<select id="harness"><option value="">all harnesses</option></select><button id="go">Search</button></div>' +
+    '<div id="results"></div><h2>Recent sessions</h2><div id="recent"><div class="empty">loading…</div></div></div>' +
+    '<script>' + SCRIPT + "</script>";
+  return doc("Ratta — memory", body);
+}
+
+// ---------- knowledge page ----------
+
+function knowledgePage(type) {
+  const data = knowledge(type);
+  const groups = {};
+  for (const c of data.cards) (groups[c.type] = groups[c.type] || []).push(c);
+  const types = ["workflow", "error_fix", "convention", "command", "file_hotspot", "other"];
+  let nav = '<div class="tabs"><a class="' + (!type ? "on" : "") + '" href="/knowledge">all</a>' +
+    types.filter((t) => groups[t]).map((t) => '<a class="' + (type === t ? "on" : "") + '" href="/knowledge?type=' + t + '">' + t.replace("_", " ") + " · " + groups[t].length + "</a>").join("") +
+    '<a href="/knowledge" style="margin-left:auto">← overview</a></div>';
+  let list = "";
+  for (const t of (type ? [type] : Object.keys(groups))) {
+    if (!groups[t]) continue;
+    for (const c of groups[t]) {
+      const src = c.sources && c.sources.length ? ' <span class="t">' + c.sources.length + " source" + (c.sources.length > 1 ? "s" : "") + "</span>" : "";
+      list += '<div class="item"><div class="top"><span class="badge">' + esc(c.type) + "</span><b>" + esc(c.title) + "</b>" +
+        (c.confidence != null ? '<span class="t">conf ' + esc(c.confidence) + "</span>" : src) + "</div>" +
+        '<div class="sum">' + esc(truncate(c.body, 480)) + "</div>" +
+        (c.tags && c.tags.length ? '<div class="t" style="margin-top:6px">tags: ' + esc(c.tags.join(", ")) + "</div>" : "") + "</div>";
+    }
+  }
+  const body = topnav(type || "knowledge") + '<div class="wrap"><h2>Knowledge cards — ' + data.cards.length + "</h2>" + nav +
+    (list || '<div class="empty">no knowledge cards — run <code>ratta distill</code></div>') + "</div>";
+  return doc("Ratta — knowledge", body);
+}
+
+// ---------- session page with lens tabs ----------
+
+const TABS = [
+  { id: "activity", label: "Activity" }, { id: "files", label: "Files" }, { id: "tools", label: "Tools / MCP" },
+  { id: "approvals", label: "Approvals" }, { id: "failures", label: "Failures" }, { id: "security", label: "Security" },
+  { id: "tokens", label: "Tokens" },
+];
+
+function sessionPage(store, id, tab) {
+  let L;
+  try { L = lenses(store, id); }
+  catch (e) { return doc("Ratta — not found", topnav("home") + '<div class="wrap"><a href="/">← all sessions</a><h1>Session not found</h1><p>' + esc(id) + "</p></div>"); }
+  tab = TABS.some((t) => t.id === tab) ? tab : "activity";
+  const m = L.meta;
+
+  const tabsHtml = '<div class="tabs">' + TABS.map((t) => {
+    let n = "";
+    if (t.id === "files") n = L.files.length ? " · " + L.files.length : "";
+    if (t.id === "tools") n = L.tools.length ? " · " + L.tools.length : "";
+    if (t.id === "approvals") n = L.approvals.length ? " · " + L.approvals.length : "";
+    if (t.id === "failures") n = L.failures.length ? " · " + L.failures.length : "";
+    if (t.id === "security") n = L.security.length ? " · " + L.security.length : "";
+    return '<a class="' + (tab === t.id ? "on" : "") + '" href="/session/' + encodeURIComponent(m.id) + "?tab=" + t.id + '">' + t.label + n + "</a>";
+  }).join("") + "</div>";
+
+  let content = "";
+  if (tab === "activity") {
+    const col = { prompt: "var(--amber)", response: "var(--green)", tool: "var(--blue)", command: "var(--blue)", file: "#c58bff", approval: "var(--amber)", error: "var(--red)" };
+    content = L.activity.map((e) => {
+      const ts = e.ts ? new Date(e.ts).toISOString().replace("T", " ").slice(0, 19) : "";
+      return '<div class="ev" style="border-color:' + (col[e.kind] || "var(--line)") + '"><div class="h"><b>#' + e.num + " " + esc(e.kind) + "</b>" +
+        (e.role ? " · " + esc(e.role) : "") + (e.name ? " · " + esc(e.name) : "") + (e.ok === false ? ' · <span class="no">FAILED</span>' : "") +
+        (ts ? " · " + ts : "") + '</div><pre>' + esc(e.text || "(no text)") + "</pre></div>";
+    }).join("") || '<div class="empty">no events</div>';
+  } else if (tab === "files") {
+    content = L.files.length ? "<table><tr><th>File</th><th>Times touched</th></tr>" +
+      L.files.map((f) => "<tr><td><code>" + esc(f.name) + "</code></td><td>" + f.count + "</td></tr>").join("") + "</table>"
+      : '<div class="empty">no file edits recorded in this trace</div>';
+  } else if (tab === "tools") {
+    content = L.tools.length ? "<table><tr><th>Tool / command</th><th>Calls</th><th>Status</th></tr>" +
+      L.tools.map((t) => "<tr><td><code>" + esc(t.name) + "</code></td><td>" + t.count + "</td><td class='" + (t.ok ? "ok" : "no") + "'>" + (t.ok ? "all ok" : "some failed") + "</td></tr>").join("") + "</table>"
+      : '<div class="empty">no tools or commands used</div>';
+  } else if (tab === "approvals") {
+    content = L.approvals.length ? L.approvals.map((a) => '<div class="item"><div class="top"><span class="badge">approval</span><code>' + esc(a.name) + '</code><span class="t">#' + a.num + "</span></div>" +
+      (a.text ? '<div class="sum">' + esc(a.text) + "</div>" : "") + "</div>").join("") : '<div class="empty">no approval prompts in this trace</div>';
+  } else if (tab === "failures") {
+    content = L.failures.length ? L.failures.map((f) => '<div class="item"><div class="top"><span class="badge">' + esc(f.kind) + '</span><span class="no">failed</span><span class="t">#' + f.num + " " + esc(f.name) + "</span></div>" +
+      '<div class="sum">' + esc(f.text) + "</div></div>").join("") : '<div class="empty">no failures recorded</div>';
+  } else if (tab === "security") {
+    content = L.security.length ? "<table><tr><th>Severity</th><th>Rule</th><th>Event</th><th>Context</th></tr>" +
+      L.security.map((s) => '<tr><td class="sev-' + s.sev + '">' + s.sev + "</td><td>" + esc(s.rule) + '</td><td>#' + s.num + " " + esc(s.kind) + "</td><td><code>" + esc(truncate(s.text, 160)) + "</code></td></tr>").join("") + "</table>"
+      : '<div class="empty">no risky patterns detected (heuristic scan)</div>';
+  } else if (tab === "tokens") {
+    content = L.tokens.present
+      ? '<p>Totals — in <b>' + L.tokens.input + "</b> · out <b>" + L.tokens.output + "</b> · cost <b>$" + L.tokens.cost.toFixed(4) + "</b></p><table><tr><th>Model</th><th>In</th><th>Out</th><th>Cost</th></tr>" +
+        Object.entries(L.tokens.byModel).map(([mo, v]) => "<tr><td>" + esc(mo) + "</td><td>" + v.input + "</td><td>" + v.output + "</td><td>$" + v.cost.toFixed(4) + "</td></tr>").join("") + "</table>"
+      : '<div class="empty">Token telemetry is not captured for this harness (Ratta stores prompts/responses/tools, not per-event token counts).</div>';
+  }
+
+  const head = '<div class="wrap"><a href="/">← all sessions</a>' +
+    '<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin:8px 0"><span class="badge">' + esc(m.harness) + "</span>" +
+    "<b>" + esc(m.id) + "</b>" + (m.model ? '<span style="color:var(--mut);font-size:13px">· ' + esc(m.model) + "</span>" : "") +
+    '<span style="color:var(--mut);font-size:12px;margin-left:auto">' + m.count + " events · " + esc(m.startedAt) + "</span></div>" +
+    '<div style="color:var(--mut);font-size:13px;margin-bottom:6px">cwd <code>' + esc(m.cwd) + "</code></div>" + tabsHtml + content + "</div>";
+  return doc("Ratta — " + m.harness + " · " + m.id, topnav("home") + head);
+}
+
+module.exports = { stats, recent, search, knowledge, lenses, page, knowledgePage, sessionPage };

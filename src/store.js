@@ -226,4 +226,22 @@ function searchableTraces(opts = {}) {
   return out;
 }
 
-module.exports = { ingest, list, get, status, searchableTraces };
+/**
+ * Index entries WITH their sessionId key, newest-first. Used by the read-only
+ * dashboard (recent list + per-harness counts). Does not read trace bodies.
+ * @param {{harness?: string, limit?: number}} opts
+ * @returns {Array<{id: string, harness: string, cwd: string, model?: string|null,
+ *   startedAt?: string, ingestedAt?: string, summary?: string, sourcePath?: string, path: string}>}
+ */
+function entries(opts = {}) {
+  const index = readIndex();
+  let rows = Object.entries(index).map(([id, e]) => ({ id, ...e }));
+  rows.sort((a, b) =>
+    String(b.ingestedAt || b.startedAt || "").localeCompare(String(a.ingestedAt || a.startedAt || ""))
+  );
+  if (opts.harness) rows = rows.filter((r) => r.harness === opts.harness);
+  if (opts.limit != null && opts.limit >= 0) rows = rows.slice(0, opts.limit);
+  return rows;
+}
+
+module.exports = { ingest, list, get, status, searchableTraces, entries };
