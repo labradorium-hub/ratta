@@ -112,3 +112,33 @@ test("unknown HTTP route -> 404 with Invalid Request (-32600), not -32601", asyn
   const body = await res.json();
   assert.equal(body.error.code, -32600);
 });
+
+// --- brand routes: served WITHOUT auth (browsers never attach a bearer to a favicon) ---
+test("GET /favicon.ico is public and serves a PNG", async () => {
+  const res = await fetch(base() + "/favicon.ico");
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") || "", /image\/png/);
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.ok(buf.length > 100 && buf.slice(1, 4).toString("ascii") === "PNG");
+});
+
+test("GET /icon.png is public and serves a PNG", async () => {
+  const res = await fetch(base() + "/icon.png");
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") || "", /image\/png/);
+});
+
+test("GET / is a public landing page mentioning Ratta", async () => {
+  const res = await fetch(base() + "/");
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") || "", /text\/html/);
+  assert.match(await res.text(), /Ratta/);
+});
+
+test("API still requires auth (POST /mcp without token -> 401)", async () => {
+  const res = await fetch(base() + "/mcp", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+  });
+  assert.equal(res.status, 401);
+});

@@ -2,6 +2,8 @@
 
 const http = require("http");
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 
 // NOTE: No long-lived SSE. This transport uses request/response JSON only,
 // consistent with the MCP Streamable-HTTP spec's simplified mode.
@@ -58,6 +60,17 @@ function sendJson(res, status, body) {
  * @returns {{ server: import("http").Server, handler: async function }}
  */
 function createServer({ handleMessage, token, store }) {
+  let _icon;
+  function readIcon() {
+    if (_icon !== undefined) return _icon;
+    try {
+      _icon = fs.readFileSync(path.join(__dirname, "..", "brand", "ratta-128.png"));
+    } catch {
+      _icon = null;
+    }
+    return _icon;
+  }
+
   /**
    * Pure async handler — no socket binding required.
    * @param {import("http").IncomingMessage} req
@@ -71,6 +84,37 @@ function createServer({ handleMessage, token, store }) {
     if (req.method === "GET" && pathname === "/healthz") {
       const s = store.status();
       sendJson(res, 200, { ok: true, traces: s.traces });
+      return;
+    }
+
+    // Brand assets + a tiny landing page. Served WITHOUT auth: browsers fetch a
+    // favicon automatically and never attach the bearer token, so these must be
+    // reachable pre-authentication. They leak nothing (icon bytes / a status count).
+    if (req.method === "GET" && (pathname === "/favicon.ico" || pathname === "/icon.png")) {
+      const icon = readIcon();
+      if (!icon) { sendJson(res, 404, { error: "icon not found" }); return; }
+      res.writeHead(200, {
+        "Content-Type": "image/png",
+        "Content-Length": icon.length,
+        "Cache-Control": "public, max-age=86400",
+      });
+      res.end(icon);
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/") {
+      const s = store.status ? store.status() : { traces: 0 };
+      const html =
+        `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">` +
+        `<title>Ratta</title><link rel=icon href=/favicon.ico><link rel=apple-touch-icon href=/icon.png>` +
+        `<body style="font:16px/1.5 system-ui;background:#22151f;color:#f6e7d4;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box">` +
+        `<div style="text-align:center;max-width:34rem"><img src=/icon.png width=128 height=128 alt=Ratta style="border-radius:28px;box-shadow:0 12px 40px rgba(0,0,0,.45)">` +
+        `<h1 style="margin:18px 0 4px;font-weight:650">Ratta</h1>` +
+        `<p style="margin:0;opacity:.85">Local-first memory for your AI agents — <b>${s.traces}</b> sessions in the brain.</p>` +
+        `<p style="opacity:.55;margin-top:22px;font-size:.9rem">endpoints <code>/mcp</code> · <code>/ingest</code> · <code>/healthz</code></p>` +
+        `</div></body>`;
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html) });
+      res.end(html);
       return;
     }
 

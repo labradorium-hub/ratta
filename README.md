@@ -1,3 +1,5 @@
+<p align="center"><img src="brand/ratta-128.png" width="128" height="128" alt="Ratta"></p>
+
 # Ratta
 
 **Local-first, cross-harness memory for AI coding agents.**

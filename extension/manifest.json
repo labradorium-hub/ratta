@@ -3,16 +3,42 @@
   "name": "Ratta web-chat capture",
   "version": "0.1.0",
   "description": "Capture claude.ai and ChatGPT web conversations into your local Ratta hub (no local transcript exists for cloud chat apps).",
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
   "host_permissions": [
     "https://claude.ai/*",
     "https://chatgpt.com/*",
     "https://chat.openai.com/*"
   ],
-  "background": { "service_worker": "background.js" },
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
-    { "matches": ["https://claude.ai/*", "https://chatgpt.com/*", "https://chat.openai.com/*"],
-      "js": ["content.js"], "run_at": "document_idle" }
+    {
+      "matches": [
+        "https://claude.ai/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
   ],
-  "action": { "default_popup": "popup.html", "default_title": "Ratta — capture this chat" }
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Ratta — capture this chat",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  }
 }
