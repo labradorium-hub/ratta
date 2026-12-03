@@ -210,7 +210,10 @@ function knowledgePage(type) {
         (c.tags && c.tags.length ? '<div class="t" style="margin-top:6px">tags: ' + esc(c.tags.join(", ")) + "</div>" : "") + "</div>";
     }
   }
-  const body = topnav(type || "knowledge") + '<div class="wrap"><h2>Knowledge cards — ' + data.cards.length + "</h2>" + nav +
+  const download =
+    '<div style="margin:0 0 14px"><a href="/skills/SKILL.md" style="background:var(--rust);color:#fff;border-radius:8px;padding:7px 13px;font-size:13px;text-decoration:none">⬇ Download as an Agent Skill</a>' +
+    ' <span style="color:var(--mut);font-size:12px">one <code>SKILL.md</code> with all ' + data.cards.length + " cards — drop it into <code>~/.claude/skills/ratta-knowledge/</code></span></div>";
+  const body = topnav(type || "knowledge") + '<div class="wrap"><h2>Knowledge cards — ' + data.cards.length + "</h2>" + download + nav +
     (list || '<div class="empty">no knowledge cards — run <code>ratta distill</code></div>') + "</div>";
   return doc("Ratta — knowledge", body);
 }

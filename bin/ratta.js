@@ -22,6 +22,7 @@ const share = require("../src/share");
 const paths = require("../src/adapters/_paths");
 const install = require("../src/install");
 const webchat = require("../src/webchat");
+const skills = require("../src/skills");
 const { spawnSync } = require("child_process");
 
 function rattaHome() {
@@ -131,6 +132,7 @@ Commands:
   init [--force]
   install --client <claude|dsh|codex|cursor|generic> [--http|--stdio] [--url H] [--token T] [--apply]
   share <sessionId> [--label L] [--base URL]    # read-only share link  |  shares  |  unshare <code>
+  skills export [--out DIR] [--per-card] [--type T] [--min-confidence C]   |  skills list
   traces [--harness <name>] [--limit <n>]
   show <sessionId>
   search <query>
@@ -285,6 +287,38 @@ function cmdUnshare(args) {
   const code = args[0];
   if (!code) { console.error("Usage: ratta unshare <code>"); process.exit(1); }
   console.log(share.remove(code) ? "unshared " + code : "no share " + code);
+}
+
+function cmdSkills(args) {
+  const { flags, positional } = parseFlags(args);
+  const sub = positional[0] || "export";
+  const cards = recall.loadKnowledge();
+  const gen = skills.generate(cards, {
+    type: flags.type, minConfidence: parseFloat(flags["min-confidence"] || flags.confidence || "0") || 0,
+  });
+  if (gen.count === 0) { console.error("no knowledge cards to export (run `ratta distill` first)."); return; }
+
+  if (sub === "list") {
+    console.log(`Ratta can export ${gen.count} knowledge cards as Agent Skills.`);
+    console.log("  bundle  → " + gen.bundle.folder);
+    gen.perCard.slice(0, 10).forEach((s) => console.log("  skill   → " + s.folder));
+    if (gen.perCard.length > 10) console.log("  … and " + (gen.perCard.length - 10) + " more");
+    console.log("\nWrite them:  ratta skills export [--out DIR] [--per-card] [--type T] [--min-confidence C]");
+    return;
+  }
+  if (sub !== "export") { console.error("Usage: ratta skills [export|list] [--out DIR] [--per-card] [--type T] [--min-confidence C]"); process.exit(1); }
+
+  const dest = flags.out || "ratta-skills";
+  const items = flags["per-card"] ? gen.perCard : [gen.bundle];
+  let written = 0;
+  for (const s of items) {
+    const dir = path.join(dest, s.name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"), s.markdown);
+    written++;
+  }
+  console.log(`exported ${written} skill ${flags["per-card"] ? "folders" : "bundle"} (${gen.count} cards) → ${path.resolve(dest)}`);
+  console.log("drop-in for Claude Code:  cp -r " + path.resolve(dest) + "/* ~/.claude/skills/");
 }
 
 function cmdInstall(args) {
@@ -622,6 +656,7 @@ function main() {
     case "share": return cmdShare(args.slice(1));
     case "shares": return cmdShare(["--list"]);
     case "unshare": return cmdUnshare(args.slice(1));
+    case "skills": return cmdSkills(args.slice(1));
     case "traces": return cmdTraces(args.slice(1));
     case "show": return cmdShow(args.slice(1));
     case "search": return cmdSearch(args.slice(1));

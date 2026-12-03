@@ -6,6 +6,8 @@ const fs = require("fs");
 const path = require("path");
 const dashboard = require("./dashboard");
 const share = require("./share");
+const skills = require("./skills");
+const recall = require("./recall");
 
 // NOTE: No long-lived SSE. This transport uses request/response JSON only,
 // consistent with the MCP Streamable-HTTP spec's simplified mode.
@@ -178,6 +180,24 @@ function createServer({ handleMessage, token, store }) {
     if (req.method === "GET" && pathname === "/api/shares") {
       const base = "http://" + (req.headers.host || "localhost");
       sendJson(res, 200, { ok: true, shares: share.list().map((x) => ({ ...x, url: base + "/s/" + x.code })) });
+      return;
+    }
+
+    // Knowledge as Agent Skills: a JSON preview + a drop-in SKILL.md download.
+    if (req.method === "GET" && pathname === "/api/skills") {
+      const gen = skills.generate(recall.loadKnowledge());
+      sendJson(res, 200, { ok: true, count: gen.count, bundle: gen.bundle.name,
+        skills: gen.perCard.map((s) => ({ name: s.name, description: s.description.slice(0, 160) })) });
+      return;
+    }
+    if (req.method === "GET" && (pathname === "/skills/SKILL.md" || pathname === "/skills/ratta-knowledge/SKILL.md")) {
+      const md = skills.generate(recall.loadKnowledge()).bundle.markdown;
+      res.writeHead(200, {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="ratta-knowledge-SKILL.md"',
+        "Cache-Control": "no-store",
+      });
+      res.end(md);
       return;
     }
 

@@ -219,3 +219,13 @@ test("share: POST /api/share mints a code; GET /s/<code> renders the session", a
   const miss = await fetch(base() + "/s/zzzzzzzzzz");
   assert.equal(miss.status, 404);
 });
+
+test("skills: /api/skills + /skills/SKILL.md download (public)", async () => {
+  const a = await (await fetch(base() + "/api/skills")).json();
+  assert.equal(a.ok, true); assert.ok(Array.isArray(a.skills));
+  const r = await fetch(base() + "/skills/SKILL.md");
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("content-type") || "", /text\/markdown/);
+  assert.match(r.headers.get("content-disposition") || "", /attachment/);
+  assert.match(await r.text(), /^---\nname: ratta-knowledge/);
+});
