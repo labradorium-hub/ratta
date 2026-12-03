@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { makeTrace, summarise } = require("./model");
+const { traceAggregates } = require("./aggregate");
 
 function rattaHome() {
   return process.env.RATTA_HOME || path.join(os.homedir(), ".ratta");
@@ -108,6 +109,7 @@ function ingest(trace) {
     model: trace.model || null,
     searchText,
     summary,
+    agg: traceAggregates(trace),
     ingestedAt: new Date().toISOString(),
   };
   writeIndexAtomic(index);

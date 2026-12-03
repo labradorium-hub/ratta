@@ -36,15 +36,17 @@ function recent(store, { harness, limit = 50 } = {}) {
     const sum = r.summary;
     const summary = typeof sum === "string" ? sum
       : (sum && typeof sum === "object" ? truncate(sum.text || sum.title || "", 200) : "");
-    // Enrich: event count + first-prompt preview (from the reconstructed trace).
-    let eventCount = r.eventCount != null ? r.eventCount : null;
-    let firstPrompt = "";
-    try {
-      const t = store.get(r.id);
-      if (eventCount == null) eventCount = (t.events || []).length;
-      const p = (t.events || []).find((e) => e.kind === "prompt");
-      firstPrompt = truncate((p && p.text) || "", 160);
-    } catch { /* trace unreadable — keep index-only fields */ }
+    // Enrich: event count + first-prompt preview — prefer the stored index `agg`
+    // (no file read); reconstruct the trace only if a legacy entry lacks it.
+    let eventCount = r.eventCount != null ? r.eventCount : (r.agg ? r.agg.eventCount : null);
+    let firstPrompt = r.agg ? (r.agg.firstPrompt || "") : "";
+    if (eventCount == null || !firstPrompt) {
+      try {
+        const t = store.get(r.id);
+        if (eventCount == null) eventCount = (t.events || []).length;
+        if (!firstPrompt) { const p = (t.events || []).find((e) => e.kind === "prompt"); firstPrompt = truncate((p && p.text) || "", 160); }
+      } catch { /* trace unreadable — keep index-only fields */ }
+    }
     return {
       id: r.id, harness: r.harness, title: r.sourcePath || r.cwd || r.id,
       cwd: r.cwd || "", model: r.model || null, eventCount, firstPrompt,
@@ -63,13 +65,15 @@ function search(store, { q, harness, model, kind, cwd, since, until, limit = 30 
   }));
   const needTrace = model || kind || since || until || cwd;
   if (needTrace) {
+    const idx = {}; for (const e of store.entries({})) idx[e.id] = e;   // index map, no file reads
     hits = hits.filter((h) => {
-      let t; try { t = store.get(h.sessionId || h.id); } catch { return false; }
-      if (model && !String(t.model || "").toLowerCase().includes(String(model).toLowerCase())) return false;
-      if (cwd && !String(t.cwd || "").toLowerCase().includes(String(cwd).toLowerCase())) return false;
-      if (since && String(t.startedAt) < String(since)) return false;
-      if (until && String(t.startedAt) > String(until)) return false;
-      if (kind && !(t.events || []).some((e) => e.kind === kind)) return false;
+      const e = idx[h.sessionId || h.id]; if (!e) return false;
+      const st = String(e.startedAt || "");
+      if (model && !String(e.model || "").toLowerCase().includes(String(model).toLowerCase())) return false;
+      if (cwd && !String(e.cwd || "").toLowerCase().includes(String(cwd).toLowerCase())) return false;
+      if (since && st && st < String(since)) return false;
+      if (until && st && st > String(until)) return false;
+      if (kind && !(e.agg && e.agg.kinds && e.agg.kinds[kind])) return false;
       return true;
     });
   }

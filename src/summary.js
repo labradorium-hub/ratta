@@ -1,10 +1,12 @@
 "use strict";
-// Aggregate summary across sessions (Beacon /api/summary parity). Walks index entries,
-// reconstructs each trace via store.get (guarded), and rolls up counts + top-N.
+// Aggregate summary across sessions (Beacon /api/summary parity) — INDEX-ONLY: reads
+// the per-trace `agg` stored at ingest, never re-reads trace files, so it stays fast
+// as the corpus grows.
 
 function topN(obj, n) {
   return Object.entries(obj).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, n);
 }
+function merge(dst, src) { if (src) for (const k in src) dst[k] = (dst[k] || 0) + src[k]; }
 
 function summary(store, { harness, since, until } = {}) {
   const o = {
@@ -15,24 +17,19 @@ function summary(store, { harness, since, until } = {}) {
     firstEvent: null, lastEvent: null,
   };
   for (const e of store.entries(harness ? { harness } : {})) {
-    if (since && String(e.startedAt) < String(since)) continue;
-    if (until && String(e.startedAt) > String(until)) continue;
-    let t; try { t = store.get(e.id); } catch { continue; }
+    const st = String(e.startedAt || "");
+    if (since && st && st < String(since)) continue;
+    if (until && st && st > String(until)) continue;
+    const a = e.agg || {};
     o.totals.sessions++;
     o.byHarness[e.harness] = (o.byHarness[e.harness] || 0) + 1;
-    if (t.model) o.byModel[t.model] = (o.byModel[t.model] || 0) + 1;
-    if (t.startedAt && (!o.firstEvent || t.startedAt < o.firstEvent)) o.firstEvent = t.startedAt;
-    if (t.endedAt && (!o.lastEvent || t.endedAt > o.lastEvent)) o.lastEvent = t.endedAt;
-    for (const ev of t.events || []) {
-      o.totals.events++;
-      const k = ev.kind || "other";
-      o.byKind[k] = (o.byKind[k] || 0) + 1;
-      if (k === "tool" && ev.name) o._tools[ev.name] = (o._tools[ev.name] || 0) + 1;
-      if (k === "command" && ev.name) o._commands[ev.name] = (o._commands[ev.name] || 0) + 1;
-      if (k === "file" && ev.name) o._files[ev.name] = (o._files[ev.name] || 0) + 1;
-      if (k === "tool" && ev.ok === false) o.failedToolEvents++;
-      if (k === "approval" && ev.ok === false) o.deniedApprovals++;
-    }
+    if (e.model) o.byModel[e.model] = (o.byModel[e.model] || 0) + 1;
+    if (st) { if (!o.firstEvent || st < o.firstEvent) o.firstEvent = st; if (!o.lastEvent || st > o.lastEvent) o.lastEvent = st; }
+    o.totals.events += a.eventCount || 0;
+    merge(o.byKind, a.kinds);
+    o.failedToolEvents += a.failedTools || 0;
+    o.deniedApprovals += a.deniedApprovals || 0;
+    merge(o._tools, a.toolCounts); merge(o._commands, a.cmdCounts); merge(o._files, a.fileCounts);
   }
   o.topTools = topN(o._tools, 10); delete o._tools;
   o.topCommands = topN(o._commands, 10); delete o._commands;

@@ -8,11 +8,12 @@ const { rollup, coverage } = require("../src/tokens");
 const { findings } = require("../src/scan");
 const skills = require("../src/skills");
 const dash = require("../src/dashboard");
+const { traceAggregates } = require("../src/aggregate");
 
 function fakeStore(traces) {
   const byId = {}; for (const t of traces) byId[t.sessionId] = t;
   return {
-    entries: () => traces.map((t) => ({ id: t.sessionId, harness: t.harness, cwd: t.cwd, model: t.model, startedAt: t.startedAt })),
+    entries: () => traces.map((t) => ({ id: t.sessionId, harness: t.harness, cwd: t.cwd, model: t.model, startedAt: t.startedAt, agg: traceAggregates(t) })),
     get: (id) => byId[id] || (() => { throw new Error("no " + id); })(),
     status: () => ({ traces: traces.length, knowledge: 0 }),
   };
@@ -81,4 +82,16 @@ test("dashboard.recent: eventCount + firstPrompt", () => {
   const r = dash.recent(store, {});
   const a = r.find((x) => x.id === "a");
   assert.equal(a.eventCount, 4); assert.match(a.firstPrompt, /go/);
+});
+
+test("aggregate: traceAggregates computes index-only rollup fields", () => {
+  const a = traceAggregates(store.get("a"));
+  assert.equal(a.eventCount, 4);
+  assert.match(a.firstPrompt, /go/);
+  assert.equal(a.hasUsage, true);
+  assert.equal(a.tokenTotals.input, 100);
+  assert.equal(a.kinds.command, 1);
+  assert.equal(a.failedTools, 0);
+  assert.ok(Object.keys(a.mcpCounts).some((k) => /github.*create_pr/.test(k)));
+  assert.ok(a.security.some((s) => s.rule === "recursive-force-delete"));
 });
