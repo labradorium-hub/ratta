@@ -23,3 +23,10 @@ cp ratta-512.png  ratta.iconset/icon_512x512.png
 cp ratta-1024.png ratta.iconset/icon_512x512@2x.png
 iconutil -c icns ratta.iconset -o ratta.icns
 ```
+
+## Using these on GitHub (upload via the web UI — not settable via API)
+- **Social preview (shows as the repo card image):** repo → *Settings → General → Social preview* → upload `ratta-banner-1280x640.png`. (Do this on **both** `ratta` and `ratta-labradorium`.)
+- **The circle left of the repo name = the OWNER's avatar** (org `labradorium-hub` or your user) — GitHub has no per-repo header icon. To replace the "RV" monogram, set that org/user avatar: *Settings → Profile picture* → upload `ratta-square-400.png` (full-bleed square so the circle-crop is clean; the squircle PNGs would show corner gaps).
+- **The rat logo in the README body** is already wired (`brand/ratta-128.png`).
+
+Files: `ratta-banner-1280x640.png` (social card) · `ratta-square-400.png` + `icon-square.svg` (avatar, rx=0) · `banner.svg` (banner source).
