@@ -25,12 +25,8 @@ function standardPaths(h) {
     case "antigravity":
       return [p(".gemini", "antigravity", "brain")];
     case "cursor":
-      // VS Code fork: chat/session state lives in workspaceStorage sqlite
-      return process.platform === "darwin"
-        ? [p("Library", "Application Support", "Cursor", "User", "workspaceStorage")]
-        : process.platform === "win32"
-          ? [process.env.APPDATA && path.join(process.env.APPDATA, "Cursor", "User", "workspaceStorage")].filter(Boolean)
-          : [p(".config", "Cursor", "User", "workspaceStorage")];
+      // agent-transcript JSONL lives under ~/.cursor/projects (all OSes)
+      return [p(".cursor", "projects")];
     case "claude-web":
     case "chatgpt":
       return []; // browser-extension capture; no standard on-disk root

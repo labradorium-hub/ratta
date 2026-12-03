@@ -5,38 +5,41 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const cursor = require("../src/adapters/cursor");
+const FIX = path.join(__dirname, "fixtures", "cursor");
 
-test("cursor: extracts chat events from a throwaway state.vscdb (numeric ts)", (t) => {
-  if (!cursor.hasSqlite) { t.skip("node:sqlite unavailable"); return; }
-  const { DatabaseSync } = require("node:sqlite");
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ratta-cursor-"));
-  const ws = path.join(dir, "ws-hash-1"); fs.mkdirSync(ws);
-  const db = new DatabaseSync(path.join(ws, "state.vscdb"));
-  db.exec("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)");
-  const chat = JSON.stringify([{ role: "user", content: "build the cursor adapter" }, { role: "assistant", content: "using workspaceStorage" }]);
-  db.prepare("INSERT INTO ItemTable(key,value) VALUES(?,?)").run("interactive.sessions", Buffer.from(chat, "utf8"));
-  db.close();
-  const found = cursor.discover([dir]);
+test("cursor: discover finds agent-transcript jsonl under projects/", () => {
+  const found = cursor.discover([FIX]);
   assert.equal(found.length, 1);
-  assert.equal(found[0].sessionId, "ws-hash-1");
-  const trace = cursor.parseSession(found[0].db, { sessionId: found[0].sessionId });
-  const kinds = trace.events.map((e) => e.kind);
-  assert.ok(kinds.includes("prompt") && kinds.includes("response"), kinds.join(","));
-  trace.events.forEach((e) => { assert.equal(typeof e.ts, "number"); assert.ok(Number.isFinite(e.ts) && e.ts > 0); });
-  fs.rmSync(dir, { recursive: true, force: true });
+  assert.match(found[0].file, /agent-transcripts.*\.jsonl$/);
 });
 
-test("cursor: non-sqlite dir -> discover 0 and parseSession null (graceful skip)", (t) => {
-  if (!cursor.hasSqlite) { t.skip("node:sqlite unavailable"); return; }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ratta-cursor2-"));
-  fs.writeFileSync(path.join(dir, "note.txt"), "hi"); // no ws subdir/state.vscdb
-  assert.equal(cursor.discover([dir]).length, 0);
-  assert.equal(cursor.parseSession(path.join(dir, "missing.vscdb")), null);
-  fs.rmSync(dir, { recursive: true, force: true });
+test("cursor: real-schema transcript -> prompt + response + tool, numeric ts from <timestamp>", () => {
+  const f = cursor.discover([FIX])[0].file;
+  const t = cursor.parseSession(f);
+  assert.equal(t.harness, "cursor");
+  const kinds = t.events.map((e) => e.kind);
+  assert.ok(kinds.includes("prompt") && kinds.includes("response") && kinds.includes("tool"), kinds.join(","));
+  assert.equal(t.events[0].kind, "prompt");
+  assert.match(t.events[0].text, /LLM Council/);
+  // ts derived from embedded <timestamp> => real epoch, finite, ordered
+  t.events.forEach((e) => { assert.equal(typeof e.ts, "number"); assert.ok(Number.isFinite(e.ts) && e.ts > 0); });
+  assert.deepEqual(t.events.map((e) => e.ts), [...t.events.map((e) => e.ts)].sort((a, b) => a - b));
+  assert.equal(Date.parse("2026-12-03T12:09:00Z"), t.events[0].ts); // timestamp parsed to the minute
 });
 
-test("cursor: parseEvents(messages, noMeta) does not throw", () => {
-  const tr = cursor.parseEvents([{ role: "user", content: "hi" }]);
-  assert.equal(tr.harness, "cursor");
-  assert.equal(tr.events[0].kind, "prompt");
+test("cursor: missing file -> parseSession null; unknown shape -> valid (empty) trace", () => {
+  assert.equal(cursor.parseSession(path.join(FIX, "nope.jsonl")), null);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cur-"));
+  const d = path.join(tmp, "p", "agent-transcripts", "id1"); fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, "id1.jsonl"); fs.writeFileSync(f, "not json\n{\"foo\":1}\n");
+  const t = cursor.parseSession(f);
+  assert.equal(t.harness, "cursor");
+  assert.equal(t.events.length, 0);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("cursor: parseEvents(lines, noMeta) does not throw", () => {
+  const t = cursor.parseEvents([{ role: "user", message: { content: [{ type: "text", text: "hi" }] } }]);
+  assert.equal(t.harness, "cursor");
+  assert.equal(t.events[0].kind, "prompt");
 });

@@ -234,7 +234,7 @@ function cmdIngest(args) {
   let cursorCount = 0;
   if (target === "cursor" || target === "all") {
     for (const s of cursorAdapter.discover(flags["cursor-root"] ? [flags["cursor-root"]] : null)) {
-      try { const tr = cursorAdapter.parseSession(s.db, { sessionId: s.sessionId }); if (tr) { store.ingest(tr); cursorCount++; } }
+      try { const tr = cursorAdapter.parseSession(s.file, { sessionId: s.sessionId }); if (tr) { store.ingest(tr); cursorCount++; } }
       catch (e) { errors.push(`cursor ${s.sessionId}: ${e.message}`); }
     }
   }

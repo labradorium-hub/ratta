@@ -14,16 +14,18 @@ What's shipped vs planned for Ratta as a general asset.
   (stdio/HTTP; `--apply` runs `claude mcp add` / edits cordis.patch.yml idempotently).
 - **Web-chat capture** — `src/webchat.js` normalizer (unit-tested) + MV3 `extension/` +
   `ratta ingest webchat --from <json>` for claude.ai / ChatGPT web.
-- **Codex + Cursor adapters** (EXPERIMENTAL — see Planned).
+- **Codex + Cursor adapters** — shipped and validated against real captures (see below).
 - 100% Node-stdlib tests (`node --test`), no runtime dependencies.
 
 ## Planned
 - **Codex CLI adapter** — shipped and **VALIDATED** against a real `~/.codex/sessions`
   capture (ran Codex 0.173 against a local OpenAI-compatible `/responses` provider).
-- **Cursor adapter** — shipped but **EXPERIMENTAL**: the VS Code-fork storage layout
-  (`workspaceStorage/*/state.vscdb` via `node:sqlite`) is confirmed by mechanism (real DB
-  opens + ItemTable scan + graceful skip), but the exact chat key/shape mapping still needs
-  a real Cursor conversation to lock down.
+- **Cursor adapter** — shipped and **VALIDATED** against a real `~/.cursor/projects/…
+  /agent-transcripts/*.jsonl` capture (installed Cursor 3.32 and ran a chat). It parses
+  the `{role, message:{content:[{type,text}]}}` transcript and reads the embedded
+  `<timestamp>`; the VS Code sqlite stores are intentionally NOT used (exclusively locked
+  while Cursor runs + version-fragile). Note: assistant/tool lines appear in the transcript
+  as Cursor flushes them, so a brand-new empty-window chat may show only the first prompt.
 - **Web-chat extension hardening** — MV3 extension shipped; DOM selectors for
   claude.ai/ChatGPT are best-effort and will drift. (Phone-native apps remain out of
   reach without an on-device collector.)

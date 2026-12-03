@@ -1,76 +1,72 @@
 'use strict';
-// Cursor adapter. EXPERIMENTAL: Cursor is a VS Code fork; chats have historically
-// lived in `workspaceStorage/<hash>/state.vscdb` (SQLite, table ItemTable). There
-// was no real Cursor capture to validate the exact key/schema, so this is best-effort
-// and TOLERANT: it scans chat-ish keys, extracts text, and SKIPS cleanly when the
-// layout is unrecognized or node:sqlite is unavailable. Validate on a real machine.
+// Cursor adapter. Cursor (a VS Code/Gemini-lineage fork) writes its agent
+// conversation as JSONL under:
+//   ~/.cursor/projects/<project>/agent-transcripts/<threadId>/<threadId>.jsonl
+// Each line: { role, message: { content: [ {type:"text", text}, ... ] } } (verified
+// against a real capture 2026-12-03). This is the reliable, un-locked source — the
+// VS Code sqlite stores (globalStorage/workspaceStorage state.vscdb, AgentStores
+// index.sqlite) are exclusively locked while Cursor runs and version-fragile, so we
+// do not depend on them. Assistant/tool turns appear in these files as Cursor flushes
+// them; a brand-new "empty-window" chat may show only the first prompt until a reply
+// is written.
 
 const fs = require("fs");
 const path = require("path");
 const { makeTrace } = require("../model");
 const { standardPaths } = require("./_paths");
 
-let DatabaseSync = null;
-try { ({ DatabaseSync } = require("node:sqlite")); } catch { DatabaseSync = null; }
-
-const CHAT_KEY = /chat|composer|prompt|conversation|interactive|aicode|session/i;
-
-function asText(v) {
-  if (v == null) return "";
-  if (Buffer.isBuffer(v)) return v.toString("utf8");
-  if (typeof v === "object" && v.toString) { try { return Buffer.from(v).toString("utf8"); } catch { return String(v); } }
-  return String(v);
+function textFromContent(content) {
+  if (content == null) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content))
+    return content
+      .map((b) => (typeof b === "string" ? b : (b && (b.text || b.content)) || ""))
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+  return String(content);
 }
 
-function collectStrings(obj, out, depth = 0) {
-  if (obj == null || depth > 8) return;
-  if (typeof obj === "string") { if (obj.trim()) out.push(obj.trim()); return; }
-  if (Array.isArray(obj)) { for (const x of obj) collectStrings(x, out, depth + 1); return; }
-  if (typeof obj === "object") for (const k of Object.keys(obj)) collectStrings(obj[k], out, depth + 1);
-}
-
-// Turn one (key,value) DB row into 0..n {role,content} messages, tolerant.
-function rowToMessages(key, value) {
-  const raw = asText(value);
-  let parsed; try { parsed = JSON.parse(raw); } catch { parsed = null; }
-  if (parsed) {
-    // array of message-like objects?
-    const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.messages) ? parsed.messages : null);
-    if (arr) {
-      const msgs = [];
-      for (const m of arr) {
-        if (m && typeof m === "object") {
-          const parts = []; collectStrings(m.content != null ? m.content : (m.text != null ? m.text : m), parts);
-          const content = parts.join("\n").trim();
-          if (content) msgs.push({ role: (m.role || m.author || "").toLowerCase() === "user" ? "user" : "assistant", content, key, ts: m.ts || m.timestamp });
-        }
-      }
-      if (msgs.length) return msgs;
-    }
-    const parts = []; collectStrings(parsed, parts);
-    const text = parts.join("\n").trim();
-    if (text) return [{ role: "assistant", content: text, key }];
-  }
-  if (raw.trim()) return [{ role: "assistant", content: raw.trim().slice(0, 20000), key }];
-  return [];
+// Extract epoch-ms if the text embeds a <timestamp>...</timestamp> (Cursor does),
+// else fall back to base + i.
+function tsFrom(line, i, base) {
+  const raw = line.timestamp || line.ts;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string") { const p = Date.parse(raw); if (Number.isFinite(p)) return p; const n = Number(raw); if (Number.isFinite(n)) return n; }
+  const text = textFromContent(line.message && line.message.content) || String(line.text || "");
+  const m = /<timestamp>([^<]+)<\/timestamp>/i.exec(text);
+  if (m) { const p = Date.parse(m[1]); if (Number.isFinite(p)) return p; }
+  return base + i * 1000;
 }
 
 /**
- * @param {Array<{role,content,ts?}>} messages
- * @param {{sessionId?,sourcePath?,cwd?,model?,startedAt?}} meta
+ * @param {Array<object>} lines parsed JSONL objects
+ * @param {{sessionId?,cwd?,model?,sourcePath?,startedAt?}} meta
  */
-function parseEvents(messages, meta = {}) {
+function parseEvents(lines, meta = {}) {
   const base = Number.isFinite(Date.parse(meta.startedAt || "")) ? Date.parse(meta.startedAt) : Date.now();
-  const events = (messages || []).map((m, i) => {
-    const role = (m.role || "").toLowerCase() === "user" ? "user" : "assistant";
-    const text = String(m.content || "");
-    if (!text.trim()) return null;
-    let ts = base + i * 1000;
-    if (typeof m.ts === "number" && Number.isFinite(m.ts)) ts = m.ts;
-    else if (typeof m.ts === "string") { const p = Date.parse(m.ts); if (Number.isFinite(p)) ts = p; }
-    return { kind: role === "user" ? "prompt" : "response", role, text, ts, meta: { key: m.key } };
-  }).filter(Boolean);
-  const times = events.map((e) => e.ts).filter(Number.isFinite);
+  const events = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || typeof line !== "object") continue;
+    const role = (line.role || "").toLowerCase();
+    const content = line.message && line.message.content != null ? line.message.content : line.content;
+    const text = textFromContent(content);
+    const ts = tsFrom(line, i, base);
+    // tool-ish blocks (Cursor records tool calls as typed content parts)
+    if (Array.isArray(content)) {
+      for (const b of content) {
+        if (b && /tool|function|command|shell/i.test(String(b.type || ""))) {
+          events.push({ kind: "tool", name: b.name || b.tool || "tool", ok: true, text: textFromContent(b.input || b.content || b), ts });
+        }
+      }
+    }
+    if (!text.trim()) continue;
+    if (role === "user") events.push({ kind: "prompt", role: "user", text, ts });
+    else if (role === "assistant") events.push({ kind: "response", role: "assistant", text, ts });
+    else if (role && role !== "system") events.push({ kind: "meta", role: undefined, text, ts, meta: { role } });
+  }
+  const times = events.map((e) => e.ts).filter((t) => Number.isFinite(t));
   const start = times.length ? Math.min(...times) : base;
   const end = times.length ? Math.max(...times) : base;
   return makeTrace({
@@ -80,41 +76,45 @@ function parseEvents(messages, meta = {}) {
   });
 }
 
-function readVscdb(dbPath) {
-  if (!DatabaseSync) return null; // sqlite unavailable -> skip gracefully
-  let db; try { db = new DatabaseSync(dbPath, { readOnly: true }); } catch { return null; }
-  try {
-    const t = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ItemTable'").get();
-    if (!t) return []; // not a state.vscdb
-    const rows = db.prepare("SELECT key, value FROM ItemTable").all();
-    const msgs = [];
-    for (const r of rows) { if (r && CHAT_KEY.test(String(r.key))) msgs.push(...rowToMessages(r.key, r.value)); }
-    return msgs;
-  } catch { return null; }
-  finally { try { db.close(); } catch {} }
-}
-
+// Find agent-transcript JSONL files under roots (project dirs or the projects root).
 function discover(roots) {
-  if (!DatabaseSync) return [];
   if (roots == null) roots = standardPaths("cursor");
   if (!Array.isArray(roots)) roots = [roots];
-  const out = [];
+  const files = [];
+  const walk = (dir) => {
+    let names; try { names = fs.readdirSync(dir); } catch { return; }
+    for (const n of names) {
+      const p = path.join(dir, n);
+      let st; try { st = fs.statSync(p); } catch { continue; }
+      if (st.isDirectory()) walk(p);
+      else if (n.endsWith(".jsonl")) files.push(p);
+    }
+  };
   for (const r of roots) {
     let base = r;
-    if (!/(workspaceStorage|User)$/.test(r)) base = r; // accept the ws dir directly
-    let names; try { names = fs.readdirSync(base); } catch { continue; }
-    for (const n of names) {
-      const db = path.join(base, n, "state.vscdb");
-      try { if (fs.statSync(db).isFile()) out.push({ db, sessionId: n }); } catch {}
-    }
+    if (!r.endsWith("projects")) { const alt = path.join(r, ".cursor", "projects"); if (fs.existsSync(alt)) base = alt; }
+    if (fs.existsSync(base)) walk(base);
   }
-  return out;
+  // keep only agent-transcript threads
+  return [...new Set(files)]
+    .filter((f) => f.includes("agent-transcripts"))
+    .sort()
+    .map((file) => ({ file, sessionId: path.basename(file).replace(/\.jsonl$/, "") }));
 }
 
-function parseSession(dbPath, meta = {}) {
-  const msgs = readVscdb(dbPath);
-  if (msgs == null) return null; // skip (no sqlite / unreadable)
-  return parseEvents(msgs, { sessionId: meta.sessionId || path.basename(path.dirname(dbPath)), sourcePath: dbPath, ...meta });
+function parseSession(file, meta = {}) {
+  const lines = [];
+  try {
+    for (const raw of fs.readFileSync(file, "utf8").split("\n")) {
+      if (!raw.trim()) continue;
+      try { lines.push(JSON.parse(raw)); } catch {}
+    }
+  } catch { return null; }
+  let startedAt, model, cwd;
+  try { startedAt = fs.statSync(file).mtime.toISOString(); } catch {}
+  // thread id == parent dir name; project == great-grandparent
+  const sessionId = meta.sessionId || path.basename(file).replace(/\.jsonl$/, "");
+  return parseEvents(lines, { sessionId, sourcePath: file, cwd, model, startedAt });
 }
 
-module.exports = { discover, parseEvents, parseSession, rowToMessages, hasSqlite: !!DatabaseSync };
+module.exports = { discover, parseEvents, parseSession };
