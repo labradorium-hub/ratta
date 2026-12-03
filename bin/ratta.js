@@ -1,0 +1,539 @@
+#!/usr/bin/env node
+"use strict";
+
+const path = require("path");
+const fs = require("fs");
+const os = require("os");
+const http = require("http");
+const https = require("https");
+
+const store = require("../src/store");
+const recall = require("../src/recall");
+const { search } = require("../src/search");
+const { distill } = require("../src/distill");
+const dshAdapter = require("../src/adapters/dsh");
+const claudeAdapter = require("../src/adapters/claude");
+const notesAdapter = require("../src/adapters/notes");
+const antigravityAdapter = require("../src/adapters/antigravity");
+const config = require("../src/config");
+const paths = require("../src/adapters/_paths");
+
+function rattaHome() {
+  return process.env.RATTA_HOME || path.join(os.homedir(), ".ratta");
+}
+
+function knowledgeDir() {
+  return path.join(rattaHome(), "knowledge");
+}
+
+function indexPath() {
+  return path.join(rattaHome(), "index.json");
+}
+
+function readIndex() {
+  try {
+    return JSON.parse(fs.readFileSync(indexPath(), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+// Reconstruct every stored trace from the index (skipping unreadable ones).
+function loadTraces() {
+  const index = readIndex();
+  const traces = [];
+  for (const sessionId of Object.keys(index)) {
+    try {
+      traces.push(store.get(sessionId));
+    } catch {
+      // skip
+    }
+  }
+  return traces;
+}
+
+function loadKnowledge() {
+  let files;
+  try {
+    files = fs.readdirSync(knowledgeDir());
+  } catch {
+    return [];
+  }
+  const cards = [];
+  for (const f of files) {
+    if (!f.endsWith(".json")) continue;
+    try {
+      cards.push(JSON.parse(fs.readFileSync(path.join(knowledgeDir(), f), "utf8")));
+    } catch {
+      // skip
+    }
+  }
+  return cards;
+}
+
+function parseFlags(args) {
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i].startsWith("--")) {
+      const key = args[i].slice(2);
+      let value;
+      if (i + 1 < args.length && !args[i + 1].startsWith("--")) {
+        value = args[i + 1];
+        i++;
+      } else {
+        value = true;
+      }
+      // Only --notes-root is genuinely repeatable. For every other flag,
+      // last-wins (avoid turning e.g. --to/--token into an array if a user
+      // accidentally passes it twice).
+      if ((key === "notes-root" || key === "antigravity-root") && key in flags) {
+        flags[key] = Array.isArray(flags[key]) ? [...flags[key], value] : [flags[key], value];
+      } else {
+        flags[key] = value;
+      }
+    } else {
+      positional.push(args[i]);
+    }
+  }
+  return { flags, positional };
+}
+
+function normalizeNotesRoots(value) {
+  if (!value) return [];
+  const parts = Array.isArray(value) ? value : [value];
+  const roots = [];
+  for (const p of parts) {
+    // accept both comma (--notes-root) and colon (RATTA_NOTES_ROOTS) separators;
+    // Unix paths contain neither.
+    for (const s of String(p).split(/[,:]/)) {
+      const trimmed = s.trim();
+      if (trimmed) roots.push(trimmed);
+    }
+  }
+  return roots;
+}
+
+function help() {
+  console.log(`Ratta — local-first, cross-harness memory for AI coding agents.
+
+Usage: ratta <command> [options]
+
+Commands:
+  ingest [dsh|claude|notes|antigravity|all] [--dsh-root <home>] [--claude-root <home>] [--notes-root <dir>] [--antigravity-root <dir>] [--home <home>]
+  ship [dsh|claude|all] --to <url> [--token <t>] [--dsh-root <home>] [--claude-root <home>]
+  traces [--harness <name>] [--limit <n>]
+  show <sessionId>
+  search <query>
+  distill
+  knowledge [--type <workflow|error_fix|command|convention|file_hotspot>]
+  status
+
+Data is read-only on harness dirs (~/.dsh, ~/.claude); all writes go under
+RATTA_HOME (default ~/.ratta). Register the recall MCP server with
+'node bin/ratta-mcp.js'.`);
+}
+
+function cmdIngest(args) {
+  const { flags, positional } = parseFlags(args);
+  const target = positional[0] || "all";
+
+  if (!["dsh", "claude", "notes", "antigravity", "all"].includes(target)) {
+    console.error(`Unknown ingest target: ${target}. Use dsh, claude, notes, or all.`);
+    process.exit(1);
+  }
+
+  const homeDir = flags.home || os.homedir();
+  const dshRoot = flags["dsh-root"] || homeDir;
+  const claudeRoot = flags["claude-root"] || homeDir;
+
+  let dshCount = 0;
+  let claudeCount = 0;
+  let notesCount = 0;
+  const errors = [];
+
+  if (target === "dsh" || target === "all") {
+    for (const s of dshAdapter.discover(dshRoot)) {
+      try {
+        store.ingest(dshAdapter.parse(s.file));
+        dshCount++;
+      } catch (e) {
+        errors.push(`dsh ${s.sessionId}: ${e.message}`);
+      }
+    }
+  }
+
+  if (target === "claude" || target === "all") {
+    for (const s of claudeAdapter.discover(claudeRoot)) {
+      try {
+        store.ingest(claudeAdapter.parse(s.file));
+        claudeCount++;
+      } catch (e) {
+        errors.push(`claude ${s.sessionId}: ${e.message}`);
+      }
+    }
+  }
+
+  if (target === "notes" || target === "all") {
+    // --notes-root wins if given (repeatable / comma-separated); otherwise fall
+    // back to the RATTA_NOTES_ROOTS env for BOTH `notes` and `all`.
+    let notesRoots = normalizeNotesRoots(flags["notes-root"]);
+    if (notesRoots.length === 0) {
+      notesRoots = config.load().notesRoots;
+    }
+
+    if (notesRoots.length > 0) {
+      const files = notesAdapter.discover(notesRoots);
+      for (const file of files) {
+        try {
+          const trace = notesAdapter.parseFile(file);
+          if (trace) {
+            store.ingest(trace);
+            notesCount++;
+          }
+        } catch (e) {
+          errors.push(`notes ${file}: ${e.message}`);
+        }
+      }
+    }
+  }
+
+  let agCount = 0;
+  if (target === "antigravity" || target === "all") {
+    // --antigravity-root wins; else RATTA_ANTIGRAVITY_ROOTS env. Each root is a
+    // home dir or a brain dir (the adapter resolves `.gemini/antigravity/brain`).
+    let agRoots = normalizeNotesRoots(flags["antigravity-root"]);
+    if (agRoots.length === 0) agRoots = config.load().antigravityRoots;
+    if (agRoots.length > 0) {
+      for (const s of antigravityAdapter.discover(agRoots)) {
+        try {
+          store.ingest(antigravityAdapter.parseSession(s.dir));
+          agCount++;
+        } catch (e) {
+          errors.push(`antigravity ${s.sessionId}: ${e.message}`);
+        }
+      }
+    }
+  }
+
+  console.log(`Ingested: ${dshCount} dsh, ${claudeCount} claude, ${notesCount} notes, ${agCount} antigravity (skipped ${errors.length})`);
+  for (const err of errors.slice(0, 5)) console.error(`  - ${err}`);
+}
+
+function cmdInit(args) {
+  const force = (args || []).includes("--force");
+  const cfg = config.load();
+  const found = paths.detect();
+  console.log("ratta init — detecting local agent harnesses\n");
+  if (found.length === 0) console.log("  (no standard harness directories found on this machine)");
+  for (const f of found) console.log(`  + ${paths.HARNESS_LABELS[f.harness] || f.harness}: ${f.root}`);
+  console.log(cfg.notesRoots.length ? `  + notes: ${cfg.notesRoots.join(", ")}`
+    : "  . notes: none set (point `notes.roots` in the config at your .md folders)");
+
+  const dest = path.join(rattaHome(), "config.json");
+  const starter = {
+    home: rattaHome(),
+    hub: { host: cfg.hubHost || "127.0.0.1", port: Number(cfg.hubPort) || 8791 },
+    notes: { roots: cfg.notesRoots },
+    antigravity: { roots: cfg.antigravityRoots },
+  };
+  fs.mkdirSync(rattaHome(), { recursive: true });
+  if (fs.existsSync(dest) && !force) {
+    console.log(`\n  config already exists at ${dest} (use --force to overwrite)`);
+  } else {
+    fs.writeFileSync(dest, JSON.stringify(starter, null, 2) + "\n");
+    console.log(`\n  wrote starter config: ${dest}`);
+  }
+  console.log("\nNext:");
+  console.log("  ratta ingest all        # capture what was detected");
+  console.log("  ratta search \"<topic>\"  # recall from it");
+  console.log("  register Ratta as an MCP server in your agent (see QUICKSTART.md)");
+}
+
+function cmdShip(args) {
+  const { flags, positional } = parseFlags(args);
+  const target = positional[0] || "all";
+
+  if (!(["dsh", "claude", "all"].includes(target))) {
+    console.error(`Unknown ship target: ${target}. Use dsh, claude, or all.`);
+    process.exit(1);
+  }
+
+  const url = flags.to || config.load().hubUrl;
+  if (!url) {
+    console.error("Usage: ratta ship [dsh|claude|all] --to <url> [--token <t>] [--dsh-root <home>] [--claude-root <home>]");
+    process.exit(1);
+  }
+
+  const token = flags.token || config.load().token || null;
+  const homeDir = os.homedir();
+  const dshRoot = flags["dsh-root"] || homeDir;
+  const claudeRoot = flags["claude-root"] || homeDir;
+
+  const traces = [];
+  let rejected = 0;
+
+  if (target === "dsh" || target === "all") {
+    for (const s of dshAdapter.discover(dshRoot)) {
+      try {
+        traces.push(dshAdapter.parse(s.file));
+      } catch {
+        rejected++;
+      }
+    }
+  }
+
+  if (target === "claude" || target === "all") {
+    for (const s of claudeAdapter.discover(claudeRoot)) {
+      try {
+        traces.push(claudeAdapter.parse(s.file));
+      } catch {
+        rejected++;
+      }
+    }
+  }
+
+  // --to is the hub BASE url; append /ingest only when the user didn't.
+  // (Strips a trailing slash so a double /ingest/ingest never forms.)
+  const base = url.replace(/\/+$/, "");
+  const finalUrl = /\/ingest$/.test(base) ? base : base + "/ingest";
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(finalUrl);
+  } catch {
+    console.error(`ratta ship: invalid URL: ${finalUrl}`);
+    process.exit(1);
+  }
+
+  const transport = parsedUrl.protocol === "https:" ? https : http;
+  const body = JSON.stringify(traces);
+
+  return new Promise((resolve) => {
+    const reqOpts = {
+      method: "POST",
+      hostname: parsedUrl.hostname,
+      port: parsedUrl.port || (parsedUrl.protocol === "https:" ? 443 : 80),
+      path: parsedUrl.pathname + parsedUrl.search,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(body),
+      },
+    };
+
+    if (token) {
+      reqOpts.headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const req = transport.request(reqOpts, (res) => {
+      let responseBody = "";
+      res.on("data", (chunk) => { responseBody += chunk; });
+      res.on("end", () => {
+        let serverRejected = 0;
+        try {
+          const result = JSON.parse(responseBody);
+          if (typeof result.rejected === "number") serverRejected = result.rejected;
+        } catch {}
+        console.log(`Shipped ${traces.length} traces (${rejected + serverRejected} rejected)`);
+        resolve(0);
+      });
+    });
+
+    req.on("error", (e) => {
+      console.error(`ratta ship: ${e.message}`);
+      resolve(1);
+    });
+
+    req.setTimeout(30000, () => {
+      req.destroy(new Error("ship request timed out after 30s"));
+    });
+
+    req.write(body);
+    req.end();
+  });
+}
+
+function cmdTraces(args) {
+  const { flags } = parseFlags(args);
+  const index = readIndex();
+  let entries = Object.entries(index).map(([sessionId, e]) => ({ sessionId, ...e }));
+
+  if (flags.harness) entries = entries.filter((e) => e.harness === flags.harness);
+  entries.sort((a, b) => (a.startedAt || "") < (b.startedAt || "") ? 1 : -1);
+  if (flags.limit != null) {
+    const n = parseInt(flags.limit, 10);
+    if (Number.isFinite(n) && n >= 0) entries = entries.slice(0, n);
+  }
+
+  if (entries.length === 0) {
+    console.log("No traces found. Run: ratta ingest");
+    return;
+  }
+
+  for (const e of entries) {
+    const s = e.summary || {};
+    const c = s.counts || {};
+    const tools = c.tool || 0;
+    const cmds = c.command || 0;
+    const files = (s.files || []).length;
+    const err = s.anyError ? "  [error]" : "";
+    console.log(`${e.sessionId}  ${e.harness}  ${e.startedAt || "?"}  cwd=${e.cwd || "?"}  tools=${tools} cmds=${cmds} files=${files}${err}`);
+  }
+}
+
+function cmdShow(args) {
+  const { positional } = parseFlags(args);
+  const sessionId = positional[0];
+
+  if (!sessionId) {
+    console.error("Usage: ratta show <sessionId>");
+    process.exit(1);
+  }
+
+  let trace;
+  try {
+    trace = store.get(sessionId);
+  } catch {
+    console.error(`Session not found: ${sessionId}`);
+    process.exit(1);
+  }
+
+  console.log(`Session: ${trace.sessionId}`);
+  console.log(`Harness: ${trace.harness}`);
+  console.log(`CWD:     ${trace.cwd}`);
+  console.log(`Model:   ${trace.model}`);
+  console.log(`Started: ${trace.startedAt}`);
+  console.log(`Events:  ${trace.events.length}`);
+  console.log("");
+
+  for (let i = 0; i < trace.events.length; i++) {
+    const ev = trace.events[i];
+    const text = ev.text || ev.name || "";
+    const flag = ev.ok === false ? " ✗" : ev.ok === true ? " ✓" : "";
+    const label = ev.name && ev.kind === "tool" ? `${ev.kind}(${ev.name})` : ev.kind;
+    const truncated = text.length > 140 ? text.slice(0, 140) + "…" : text;
+    console.log(`[${i + 1}] ${label}${flag}${truncated ? ": " + truncated : ""}`);
+  }
+}
+
+function cmdSearch(args) {
+  const { flags, positional } = parseFlags(args);
+  const query = positional.join(" ").trim();
+
+  if (!query) {
+    console.error("Usage: ratta search <query> [--harness <name>] [--limit <n>]");
+    process.exit(1);
+  }
+
+  // Fast path: rank against the index-backed searchText + small cards, no
+  // full-trace reload. Falls back to a readable message when nothing stored.
+  const opts = {};
+  if (flags.harness) opts.harness = flags.harness;
+  if (flags.limit != null) opts.limit = parseInt(flags.limit, 10);
+  const hits = recall.searchIndex(query, opts);
+
+  if (hits.length === 0) {
+    console.log("No results.");
+    return;
+  }
+
+  for (const h of hits) {
+    console.log(`[${h.type}] ${h.id}  (score ${h.score})  ${h.title}`);
+  }
+}
+
+function cmdDistill() {
+  const traces = loadTraces();
+  const cards = distill(traces);
+
+  const kDir = knowledgeDir();
+  fs.mkdirSync(kDir, { recursive: true });
+
+  // Clear existing cards (idempotent re-distill), then write the new set.
+  for (const f of safeReaddir(kDir)) {
+    if (f.endsWith(".json")) fs.rmSync(path.join(kDir, f), { force: true });
+  }
+  for (const card of cards) {
+    fs.writeFileSync(path.join(kDir, `${card.id}.json`), JSON.stringify(card, null, 2), "utf8");
+  }
+
+  const byType = {};
+  for (const card of cards) byType[card.type] = (byType[card.type] || 0) + 1;
+
+  console.log(`Distilled ${cards.length} cards from ${traces.length} traces:`);
+  for (const [type, count] of Object.entries(byType).sort()) console.log(`  ${type}: ${count}`);
+}
+
+function cmdKnowledge(args) {
+  const { flags } = parseFlags(args);
+  const cards = loadKnowledge();
+  const filtered = flags.type ? cards.filter((c) => c.type === flags.type) : cards;
+
+  if (filtered.length === 0) {
+    console.log("No knowledge cards. Run: ratta distill");
+    return;
+  }
+
+  filtered.sort((a, b) => (a.type < b.type ? -1 : a.type > b.type ? 1 : (a.title < b.title ? -1 : 1)));
+  for (const card of filtered) {
+    const src = Array.isArray(card.sources) ? card.sources.map((s) => s.sessionId || s).join(",") : "";
+    console.log(`[${card.type}] ${card.title}  (${card.id})${src ? "  <- " + src : ""}`);
+  }
+}
+
+function cmdStatus() {
+  const s = store.status();
+  console.log(`RATTA_HOME:  ${rattaHome()}`);
+  console.log(`Traces:      ${s.traces}`);
+  console.log(`Knowledge:   ${s.knowledge}`);
+  console.log(`Last ingest: ${s.lastIngest || "never"}`);
+}
+
+function safeReaddir(dir) {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const command = args[0];
+
+  if (!command || command === "--help" || command === "-h" || command === "help") {
+    help();
+    return 0;
+  }
+
+  switch (command) {
+    case "ingest": return cmdIngest(args.slice(1));
+    case "ship": return cmdShip(args.slice(1));
+    case "init": return cmdInit(args.slice(1));
+    case "traces": return cmdTraces(args.slice(1));
+    case "show": return cmdShow(args.slice(1));
+    case "search": return cmdSearch(args.slice(1));
+    case "distill": return cmdDistill();
+    case "knowledge": return cmdKnowledge(args.slice(1));
+    case "status": return cmdStatus();
+    default:
+      console.error(`Unknown command: ${command}`);
+      help();
+      return 1;
+  }
+}
+
+try {
+  const result = main();
+  if (result && typeof result.then === "function") {
+    result.then((code) => { process.exitCode = code || 0; }).catch((e) => {
+      console.error(`ratta: ${e.message}`);
+      process.exitCode = 1;
+    });
+  } else {
+    process.exitCode = result || 0;
+  }
+} catch (e) {
+  console.error(`ratta: ${e.message}`);
+  process.exitCode = 1;
+}

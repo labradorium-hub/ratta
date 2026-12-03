@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# ratta-collect-windows — capture the Windows HP desktop's native agent history
+# into the central Ratta hub, WITHOUT installing anything on Windows.
+#
+# Two sources, both via SSH + PowerShell base64 (no gh, no install needed):
+#   1. Claude Code:  ~/.claude/projects/**/*.jsonl
+#   2. Antigravity:  ~/.gemini/antigravity/brain/<session>/{task.md,
+#                    implementation_plan.md, *.metadata.json}  (text only; binary
+#                    artifacts are skipped to keep the transfer light)
+# Files are staged into a local tree (Windows '\' -> '/'), then `ratta ingest`
+# runs against the staging roots. Ingest is idempotent by (harness, sessionId).
+#
+# Driven by ratta-collect-windows.service (oneshot) + .timer (hourly).
+set -euo pipefail
+
+REPO="${RATTA_REPO:-/home/raja/AI-Projects/ratta}"
+HOST="${RATTA_WIN_HOST:-hppc}"
+STAGE_CLAUDE="${RATTA_WIN_CLAUDE_STAGE:-/home/raja/.ratta-collector/win}"
+STAGE_AG="${RATTA_ANTIGRAVITY_STAGE:-/home/raja/.ratta-collector/antigravity}"
+
+ps_enc() { node -e 'process.stdout.write(Buffer.from(process.argv[1],"utf16le").toString("base64"))' "$1"; }
+
+# run a PowerShell payload on the host, writing raw JSON (no CRLF) to $2.
+ssh_pull() {
+  local desc="$1" script="$2" out="$3"
+  local enc; enc="$(ps_enc "$script")"
+  echo "[ratta-collect-windows] pulling $desc from $HOST"
+  # stderr (PowerShell CLIXML progress records) discarded; stdout is the JSON.
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "powershell -NoProfile -EncodedCommand $enc" 2>/dev/null \
+    | tr -d '\r' | tail -n 1 > "$out"
+  if [ ! -s "$out" ]; then echo "[ratta-collect-windows] WARNING: empty payload for $desc (host offline?)"; return 1; fi
+  return 0
+}
+
+# materialise a [{rel,b64}] JSON (arg2) into dir arg3 under prefix arg4.
+stage_files() {
+  node -e '
+  const fs=require("fs"),path=require("path");
+  const [, jsonFile, destRoot, prefix] = process.argv;
+  const raw=fs.readFileSync(jsonFile,"utf8").trim();
+  let arr; try { arr=JSON.parse(raw); } catch(e){ console.error("[stage] bad JSON:",e.message); process.exit(2); }
+  if (!Array.isArray(arr)) arr=[arr];
+  let n=0, bytes=0;
+  for (const f of arr){
+    const rel=String(f.rel).replace(/\\/g,"/");
+    const p=path.join(destRoot, prefix, rel);
+    fs.mkdirSync(path.dirname(p),{recursive:true});
+    const buf=Buffer.from(f.b64,"base64"); fs.writeFileSync(p,buf); n++; bytes+=buf.length;
+  }
+  console.log(`[ratta-collect-windows] staged ${n} files (${bytes} bytes)`);
+  ' "$1" "$2" "$3"
+}
+
+# ---------------- 1. Claude Code ----------------
+JSONL_CLAUDE="$(mktemp /tmp/ratta-win-claude-XXXXXX)"
+JSONL_AG=""
+CLAUDE_PS='$cp=Join-Path $env:USERPROFILE ".claude/projects";$out=@();if(Test-Path $cp){Get-ChildItem -Path $cp -Recurse -Filter *.jsonl | ForEach-Object{$rel=$_.FullName.Substring($cp.Length+1);$b64=[Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName));$out+=[pscustomobject]@{rel=$rel;b64=$b64}}};ConvertTo-Json -Compress -InputObject $out'
+trap 'rm -f "$JSONL_CLAUDE" "$JSONL_AG"' EXIT
+if ssh_pull "Claude Code transcripts" "$CLAUDE_PS" "$JSONL_CLAUDE"; then
+  rm -rf "$STAGE_CLAUDE"; mkdir -p "$STAGE_CLAUDE"
+  stage_files "$JSONL_CLAUDE" "$STAGE_CLAUDE" ".claude/projects"
+  cd "$REPO"; node bin/ratta.js ingest claude --claude-root "$STAGE_CLAUDE"
+fi
+
+# ---------------- 2. Antigravity ----------------
+JSONL_AG="$(mktemp /tmp/ratta-win-ag-XXXXXX)"
+AG_PS='$b=Join-Path $env:USERPROFILE ".gemini\antigravity\brain";$out=@();if(Test-Path $b){Get-ChildItem -Path $b -Directory | ForEach-Object { $sid=$_.Name; Get-ChildItem -Path $_.FullName -File | Where-Object { $_.Name -eq "task.md" -or $_.Name -eq "implementation_plan.md" -or ($_.Name -match "\.metadata\.json$") } | ForEach-Object { $rel=$sid+"\"+$_.Name; $out+=[pscustomobject]@{rel=$rel;b64=[Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))} } }};ConvertTo-Json -Compress -InputObject $out'
+if ssh_pull "Antigravity brain sessions" "$AG_PS" "$JSONL_AG"; then
+  rm -rf "$STAGE_AG"; mkdir -p "$STAGE_AG"
+  stage_files "$JSONL_AG" "$STAGE_AG" "brain"
+  cd "$REPO"; node bin/ratta.js ingest antigravity --antigravity-root "$STAGE_AG"
+fi
+
+echo "[ratta-collect-windows] done at $(date -u +%FT%TZ)"

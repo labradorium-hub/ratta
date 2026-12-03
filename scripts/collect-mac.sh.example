@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# ratta-collect-mac — R740 side of the locked-work-Mac capture. The Mac pushes
+# its ~/.claude/projects transcripts to labradorium-hub/ratta-mac-history (git
+# only, no Node on the Mac); here we pull that repo and ingest them into the hub
+# with the existing Claude adapter. All normalization runs on the R740.
+# Driven by ratta-collect-mac.service (oneshot) + .timer (hourly).
+set -euo pipefail
+
+REPO="${RATTA_REPO:-/home/raja/AI-Projects/ratta}"
+WORK="${RATTA_MAC_HISTORY_CLONE:-/home/raja/.ratta-collector/mac-history}"
+REMOTE="${RATTA_MAC_HISTORY_REMOTE:-https://github.com/labradorium-hub/ratta-mac-history.git}"
+BR="${RATTA_MAC_HISTORY_BRANCH:-main}"
+
+echo "[ratta-collect-mac] syncing $REMOTE#$BR -> $WORK"
+if [ -d "$WORK/.git" ]; then
+  git -C "$WORK" fetch -q origin "$BR" && git -C "$WORK" reset -q --hard "origin/$BR"
+else
+  git clone -q --branch "$BR" "$REMOTE" "$WORK"
+fi
+
+# The repo stores transcripts under projects/<slug>/<uuid>.jsonl; the Claude
+# adapter expects <home>/.claude/projects. Stage into that layout.
+STAGE="$WORK/.stage"
+rm -rf "$STAGE"; mkdir -p "$STAGE/.claude/projects"
+if [ -d "$WORK/projects" ]; then
+  # only jsonl (the .gitkeep / other files are harmless but keep the tree clean)
+  cp -R "$WORK/projects/." "$STAGE/.claude/projects/" 2>/dev/null || true
+  find "$STAGE/.claude/projects" -type f ! -name '*.jsonl' -delete 2>/dev/null || true
+fi
+N="$(find "$WORK/projects" -name '*.jsonl' 2>/dev/null | wc -l | tr -d ' ')"
+echo "[ratta-collect-mac] $N transcript(s) available in the repo"
+
+cd "$REPO"
+node bin/ratta.js ingest claude --claude-root "$STAGE"
+echo "[ratta-collect-mac] done at $(date -u +%FT%TZ)"
