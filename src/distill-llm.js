@@ -7,17 +7,24 @@
 // heuristic cards, so distill never fails because a model was unavailable.
 
 const llm = require("./llm");
+const { normKey } = require("./keys");
 
 const VALID = ["error_fix", "workflow", "convention", "command", "file_hotspot", "insight"];
 
+// Tuned rubric: few, high-value, specific, generalizable — and explicit about what to
+// REJECT so the output is a curated lesson set, not a transcript summary.
 const SYSTEM =
-  "You extract reusable, high-value engineering lessons from AI coding-agent session transcripts. " +
-  "Return ONLY a JSON array (no prose, no explanation). Each element is an object: " +
+  "You distil DURABLE engineering lessons from an AI coding-agent session transcript. " +
+  "A lesson must be reusable in a FUTURE session and specific enough to act on. " +
+  "Return ONLY a JSON array (no prose). Each element: " +
   '{"type":"error_fix"|"workflow"|"convention"|"command"|"file_hotspot"|"insight",' +
-  '"title":string,"body":string,"tags":string[],"confidence":number 0..1}. ' +
-  "Prefer concrete fixes, gotchas and repeatable procedures that generalize beyond this one session. " +
-  'REJECT low-value noise such as "a tool was used", "an error occurred", or restating the goal. ' +
-  "Make each body specific and actionable. If there is nothing durable, return [].";
+  '"title":string,"body":string,"scope":string,"tags":string[],"confidence":number 0..1}. ' +
+  "Rules: emit AT MOST 4 cards, ordered most valuable first. body must state the concrete " +
+  "cause and the exact fix/procedure (quote the command, flag, or file where relevant). " +
+  "scope names the project/tool/area it applies to. " +
+  'REJECT: restating the goal, "an error occurred", "tool X was used", generic advice, ' +
+  "or anything that only makes sense inside this one transcript. " +
+  "confidence = how sure + how broadly reusable (0..1). If nothing durable, return [].";
 
 function digest(trace) {
   const ev = (trace && trace.events) || [];
@@ -49,6 +56,7 @@ function normCard(c, trace) {
     title: String(c.title).replace(/\s+/g, " ").slice(0, 140),
     body: String(c.body).replace(/\r/g, "").slice(0, 900),
     tags: (Array.isArray(c.tags) ? c.tags : []).map((t) => String(t)).slice(0, 8),
+    scope: c.scope ? String(c.scope).replace(/\s+/g, " ").slice(0, 120) : null,
     sources: [trace.sessionId],
     confidence: conf,
     method: "llm",
@@ -81,10 +89,10 @@ async function distillLlm(traces, opts = {}) {
     catch (e) { if (logger) logger("distill-llm skipped " + t.sessionId + ": " + (e && e.message)); continue; }
     const arr = llm.extractJson(text);
     if (!Array.isArray(arr)) continue;
-    for (const raw of arr) {
+    for (const raw of arr.slice(0, 4)) {
       const card = normCard(raw, t);
       if (!card) continue;
-      const key = card.title.toLowerCase();
+      const key = normKey(card);
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(card);

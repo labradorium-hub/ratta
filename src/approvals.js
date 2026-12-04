@@ -7,10 +7,11 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { normKey } = require("./keys");
 
 function rattaHome() { return process.env.RATTA_HOME || path.join(os.homedir(), ".ratta"); }
 function file() { return path.join(rattaHome(), "approvals.json"); }
-function key(card) { return String((card && card.title) || "").toLowerCase().replace(/\s+/g, " ").trim(); }
+function key(card) { return normKey(card); }
 
 function read() { try { return JSON.parse(fs.readFileSync(file(), "utf8")) || {}; } catch { return {}; } }
 function write(map) { fs.mkdirSync(rattaHome(), { recursive: true }); const tmp = file() + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(map, null, 2)); fs.renameSync(tmp, file()); }

@@ -19,6 +19,7 @@ const codexAdapter = require("../src/adapters/codex");
 const cursorAdapter = require("../src/adapters/cursor");
 const config = require("../src/config");
 const share = require("../src/share");
+const { normKey } = require("../src/keys");
 const paths = require("../src/adapters/_paths");
 const install = require("../src/install");
 const webchat = require("../src/webchat");
@@ -140,7 +141,8 @@ Commands:
   traces [--harness <name>] [--limit <n>]
   show <sessionId>
   search <query>
-  distill [--harness N] [--llm [--llm-url URL] [--llm-model M] [--llm-limit N] [--only-llm] [--full]]
+  distill [--harness N] [--llm [--llm-url URL] [--llm-model M] [--llm-limit N | --all-traces] [--only-llm] [--full]]
+  security list    # show all active rules (built-in + user in ~/.ratta/security-rules)
   knowledge [--type <workflow|error_fix|command|convention|file_hotspot>]
   knowledge candidates | approve <id|--all> | reject <id>     # review LLM-graded cards
   status
@@ -292,6 +294,19 @@ function cmdUnshare(args) {
   const code = args[0];
   if (!code) { console.error("Usage: ratta unshare <code>"); process.exit(1); }
   console.log(share.remove(code) ? "unshared " + code : "no share " + code);
+}
+
+function cmdSecurity(args) {
+  const sec = require("../src/security");
+  const sub = (args && args[0]) || "list";
+  if (sub !== "list") { console.error("Usage: ratta security list"); process.exit(1); }
+  const user = sec.userRules();
+  console.log(`Security rules — ${sec.RULES.length} built-in single-event + ${user.length} user + ${sec.CORRELATIONS.length} correlation`);
+  console.log(`  user dir: ${sec.userDir()}  (drop <name>.json: {"rule","severity","category","owasp","re"})`);
+  console.log("\nSINGLE-EVENT (" + sec.activeRules().length + "):");
+  for (const r of sec.activeRules()) console.log(`  [${r.sev}] ${r.rule}  ${r.category} · ${r.owasp}${user.includes(r) ? "  (user)" : ""}`);
+  console.log("\nCORRELATION (" + sec.CORRELATIONS.length + "):");
+  for (const c of sec.CORRELATIONS) console.log(`  [${c.sev}] ${c.rule}  ${c.category} · ${c.owasp}`);
 }
 
 function cmdSkills(args) {
@@ -636,7 +651,7 @@ async function cmdDistill(args) {
     const baseUrl = flags["llm-url"] || process.env.RATTA_LLM_URL || llmCfg.url || "http://127.0.0.1:8010/v1";
     const model = flags["llm-model"] || process.env.RATTA_LLM_MODEL || llmCfg.model || "auto";
     const apiKey = flags["llm-key"] || process.env.RATTA_LLM_KEY || llmCfg.key || "";
-    const limit = Number(flags["llm-limit"]) || 40;
+    const limit = Number(flags["llm-limit"]) || (flags["all-traces"] ? Infinity : 40);
     const state = dstState.read();
     let target = traces.slice().sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
     if (!flags.full) target = target.filter((t) => dstState.isNew(state, t)); // incremental
@@ -648,8 +663,8 @@ async function cmdDistill(args) {
     console.log(`[llm] ${target.length} new/changed trace(s) -> ${baseUrl} (${model})${flags.full ? " [full]" : " [incremental]"}; keeping ${kept.length} prior LLM card(s)`);
     const fresh = await distillLlm(target, { baseUrl, model, apiKey, logger: (m) => console.log("  " + m) });
     const m = new Map();
-    for (const c of kept) m.set(c.title.toLowerCase(), c);
-    for (const c of fresh) m.set(c.title.toLowerCase(), c);
+    for (const c of kept) m.set(normKey(c), c);
+    for (const c of fresh) m.set(normKey(c), c);
     llmCards = Array.from(m.values());
     for (const t of target) dstState.mark(state, t);
     dstState.write(state);
@@ -659,8 +674,8 @@ async function cmdDistill(args) {
   // drop rejected. Cards get a persisted `status` (heuristic=approved, llm=candidate
   // unless reviewed) so `ratta knowledge approve|reject` and skills --approved-only work.
   const byKey = new Map();
-  for (const c of heuristic) byKey.set(c.title.toLowerCase(), c);
-  for (const c of llmCards) byKey.set(c.title.toLowerCase(), c);
+  for (const c of heuristic) byKey.set(normKey(c), c);
+  for (const c of llmCards) byKey.set(normKey(c), c);
   const cards = approvals.apply(Array.from(byKey.values()), { dropRejected: true });
 
   const kDir = knowledgeDir();
@@ -766,6 +781,7 @@ function main() {
     case "shares": return cmdShare(["--list"]);
     case "unshare": return cmdUnshare(args.slice(1));
     case "skills": return cmdSkills(args.slice(1));
+    case "security": return cmdSecurity(args.slice(1));
     case "traces": return cmdTraces(args.slice(1));
     case "show": return cmdShow(args.slice(1));
     case "search": return cmdSearch(args.slice(1));

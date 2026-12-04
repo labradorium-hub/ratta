@@ -224,11 +224,13 @@ function createServer({ handleMessage, token, store }) {
     }
 
     if (req.method === "GET" && pathname === "/api/security-rules") {
+      const singles = security.activeRules();
+      const userCount = security.userRules().length;
       const bySeverity = {}; const byCategory = {};
-      for (const r of security.RULES) { bySeverity[r.sev] = (bySeverity[r.sev] || 0) + 1; byCategory[r.category] = (byCategory[r.category] || 0) + 1; }
+      for (const r of singles) { bySeverity[r.sev] = (bySeverity[r.sev] || 0) + 1; byCategory[r.category] = (byCategory[r.category] || 0) + 1; }
       for (const c of security.CORRELATIONS) { bySeverity[c.sev] = (bySeverity[c.sev] || 0) + 1; byCategory[c.category] = (byCategory[c.category] || 0) + 1; }
-      sendJson(res, 200, { ok: true, count: security.RULES.length + security.CORRELATIONS.length, bySeverity, byCategory,
-        rules: security.RULES.map((r) => ({ rule: r.rule, kind: "single", severity: r.sev, category: r.category, owasp: r.owasp, posture: r.posture })),
+      sendJson(res, 200, { ok: true, count: singles.length + security.CORRELATIONS.length, singleCount: singles.length, correlationCount: security.CORRELATIONS.length, userCount, bySeverity, byCategory,
+        rules: singles.map((r) => ({ rule: r.rule, kind: "single", severity: r.sev, category: r.category, owasp: r.owasp, posture: r.posture })),
         correlations: security.CORRELATIONS.map((c) => ({ rule: c.rule, kind: "correlation", severity: c.sev, category: c.category, owasp: c.owasp, explain: c.explain })) });
       return;
     }
