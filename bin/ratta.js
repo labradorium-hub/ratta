@@ -17,6 +17,7 @@ const notesAdapter = require("../src/adapters/notes");
 const antigravityAdapter = require("../src/adapters/antigravity");
 const codexAdapter = require("../src/adapters/codex");
 const cursorAdapter = require("../src/adapters/cursor");
+const opencodeAdapter = require("../src/adapters/opencode");
 const config = require("../src/config");
 const share = require("../src/share");
 const { normKey } = require("../src/keys");
@@ -132,7 +133,7 @@ function help() {
 Usage: ratta <command> [options]
 
 Commands:
-  ingest [dsh|claude|notes|antigravity|codex|cursor|webchat|all] [--dsh-root <home>] [--claude-root <home>] [--notes-root <dir>] [--antigravity-root <dir>] [--codex-root <home>] [--from <file>] [--home <home>] [--refresh]
+  ingest [dsh|claude|notes|antigravity|codex|cursor|opencode|webchat|all] [--dsh-root <home>] [--claude-root <home>] [--notes-root <dir>] [--antigravity-root <dir>] [--codex-root <home>] [--opencode-root <db-or-dir>] [--from <file>] [--home <home>] [--refresh]
   ship [dsh|claude|all] --to <url> [--token <t>] [--dsh-root <home>] [--claude-root <home>]
   init [--force]
   install --client <claude|dsh|codex|cursor|generic> [--http|--stdio] [--url H] [--token T] [--apply]
@@ -156,7 +157,7 @@ function cmdIngest(args) {
   const { flags, positional } = parseFlags(args);
   const target = positional[0] || "all";
 
-  if (!["dsh", "claude", "notes", "antigravity", "codex", "cursor", "webchat", "all"].includes(target)) {
+  if (!["dsh", "claude", "notes", "antigravity", "codex", "cursor", "opencode", "webchat", "all"].includes(target)) {
     console.error(`Unknown ingest target: ${target}. Use dsh, claude, notes, antigravity, codex, cursor, webchat, or all.`);
     process.exit(1);
   }
@@ -242,6 +243,16 @@ function cmdIngest(args) {
     }
   }
 
+  let ocCount = 0;
+  if (target === "opencode" || target === "all") {
+    const ocRoots = normalizeNotesRoots(flags["opencode-root"]);
+    for (const s of opencodeAdapter.discover(ocRoots.length ? ocRoots : null)) {
+      if (skipIfUnchanged(s.db)) continue;
+      try { take(s.db, opencodeAdapter.parse(s.db, s.sessionId)); ocCount++; }
+      catch (e) { errors.push(`opencode ${s.sessionId}: ${e.message}`); }
+    }
+  }
+
   let webCount = 0;
   if (target === "webchat") {
     const from = flags.from || flags.file;
@@ -261,7 +272,7 @@ function cmdIngest(args) {
   }
   catch (e) { console.error(`ingest: index write failed: ${e.message}`); process.exit(1); }
 
-  console.log(`Ingested: ${dshCount} dsh, ${claudeCount} claude, ${notesCount} notes, ${agCount} antigravity, ${codexCount} codex, ${cursorCount} cursor, ${webCount} webchat (skipped ${errors.length} errors, ${skipped} unchanged)`);
+  console.log(`Ingested: ${dshCount} dsh, ${claudeCount} claude, ${notesCount} notes, ${agCount} antigravity, ${codexCount} codex, ${cursorCount} cursor, ${ocCount} opencode, ${webCount} webchat (skipped ${errors.length} errors, ${skipped} unchanged)`);
   for (const err of errors.slice(0, 5)) console.error(`  - ${err}`);
 }
 
