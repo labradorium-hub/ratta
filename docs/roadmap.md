@@ -31,11 +31,20 @@ What's shipped vs planned for Ratta as a general asset.
   a global **token rollup + coverage honesty** (`/api/tokens` — which harnesses actually report
   tokens, derived not hardcoded), richer **search filters** (model / event-kind / cwd / since /
   until), session **event-count + first-prompt** in the list, an **MCP-tool split** lens
-  (`mcp__<server>__<tool>`), a broader **16-rule security** scan with a **cross-session findings**
-  endpoint (`/api/findings`), `ratta skills install|plugin` (drop-in `~/.claude/skills` +
-  a Beacon-style multi-runtime plugin bundle), and the `ratta_get` / `ratta_knowledge_context`
-  MCP tools. All aggregate rollups read **precomputed per-trace index aggregates**
-  (`src/aggregate.js`) so the overview is ~0.1s over 850+ traces, not a full re-read.
+  (`mcp__<server>__<tool>`), a **16-rule security** scan with **OWASP-LLM category + severity +
+  posture** per rule, a **cross-session findings** endpoint (`/api/findings`) and a rule
+  **catalog** (`/api/security-rules`), **around-event replay** (`/api/event?session&num&window`
+  + a click-to-replay focus view), session **branch + is_recurring** detail, `ratta skills
+  install|plugin` (drop-in `~/.claude/skills` + a Beacon-style multi-runtime plugin bundle),
+  and the `ratta_get` / `ratta_knowledge_context` MCP tools. All aggregate rollups read
+  **precomputed per-trace index aggregates** (`src/aggregate.js`) so the overview is ~0.1s over
+  850+ traces, not a full re-read.
+- **Local-model distillation** (`ratta distill --llm`) — `src/llm.js` (a stdlib OpenAI-compatible
+  client with a bounded recovery window) + `src/distill-llm.js` send each session's digest to a
+  local engine (e.g. flash-next/Orca) with a Beacon-style rubric, and emit **graded, high-value**
+  knowledge cards (confidence-gated, low-value noise dropped, tagged `method:"llm"`), merged over
+  the heuristic set. Optional + fallback-safe: if the engine is down, heuristics stand and distill
+  never fails.
 - 100% Node-stdlib tests (`node --test`), no runtime dependencies.
 
 ## Planned
@@ -52,8 +61,9 @@ What's shipped vs planned for Ratta as a general asset.
   reach without an on-device collector.)
 - **`ratta install --client`** — shipped (claude/dsh apply; codex/cursor/generic emit
   config snippets). Auto-apply writers for more clients are future work.
-- **Pluggable distillation provider** — optionally use an LLM (local or API) for richer
-  cards, instead of the built-in heuristics only.
+- **LLM-distillation tuning** — `distill --llm` ships (local engine, fallback-safe); future work
+  is rubric tuning, incremental re-distill (only new traces), and an approval workflow so LLM
+  cards can be reviewed before they feed the skills export.
 - **De-dup / identity across devices** — correlate the same person's sessions across
   machines (shared vault / repo push already overlaps content).
 - **Dashboard hardening** — the read-only dashboard/sharing are LAN-trust (no auth on the
@@ -69,10 +79,12 @@ enforcement seam, the `intel.beacon.sh` MCP/skill reputation index, cross-runtim
 *handoff*, git-commit↔session linking, ~27 harness adapters (Ratta ships 6: DSH, Claude Code,
 Codex, Cursor, Antigravity, notes + web-chat), and a **strictly sandboxed custom-lens system**
 with a versioned `beacon.lens.v1` data contract. Beacon's *distillation* is LLM-backed via a
-paid external evaluator; Ratta's is local heuristics (the roadmap's "pluggable distillation
-provider" would close that gap with a local model). On the local dashboard/CLI surface that
-Ratta targets, the **Beacon-parity pass** above now matches the day-to-day features (summary,
-tokens + coverage, lenses, security findings, skills→plugin, share links, search).
+paid external evaluator; **Ratta now closes that gap locally** with `distill --llm` (your own
+engine, no paid service, falls back to heuristics when the engine is down) — so the one
+substantive quality gap is addressed on Ratta's local-first terms. On the local
+dashboard/CLI surface that Ratta targets, the **Beacon-parity pass** above now matches the
+day-to-day features (summary, tokens + coverage, lenses, OWASP security findings, around-event
+replay, skills→plugin, share links, search, local-model distillation).
 
 ## Non-goals
 - Not a vector DB (substring/token recall is the default; embeddings are optional later).
