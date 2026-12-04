@@ -27,6 +27,11 @@ function standardPaths(h) {
     case "cursor":
       // agent-transcript JSONL lives under ~/.cursor/projects (all OSes)
       return [p(".cursor", "projects")];
+    case "opencode": {
+      // OpenCode keeps everything in one SQLite DB under XDG data home
+      const dataHome = process.env.XDG_DATA_HOME || path.join(H, ".local", "share");
+      return [path.join(dataHome, "opencode", "opencode.db")];
+    }
     case "claude-web":
     case "chatgpt":
       return []; // browser-extension capture; no standard on-disk root
@@ -41,13 +46,14 @@ const HARNESS_LABELS = {
   codex: "Codex CLI",
   antigravity: "Antigravity",
   cursor: "Cursor",
+  opencode: "OpenCode (SQLite store)",
   notes: "Markdown notes / knowledge folders (any .md tree you point it at)",
 };
 
 function detect() {
   const fs = require("fs");
   const found = [];
-  for (const h of ["dsh", "claude", "codex", "antigravity", "cursor"]) {
+  for (const h of ["dsh", "claude", "codex", "antigravity", "cursor", "opencode"]) {
     for (const r of standardPaths(h)) {
       try { if (r && fs.existsSync(r)) { found.push({ harness: h, root: r }); break; } } catch {}
     }
