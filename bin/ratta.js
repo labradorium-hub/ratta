@@ -136,12 +136,13 @@ Commands:
   init [--force]
   install --client <claude|dsh|codex|cursor|generic> [--http|--stdio] [--url H] [--token T] [--apply]
   share <sessionId> [--label L] [--base URL]    # read-only share link  |  shares  |  unshare <code>
-  skills [export|install|plugin|list] [--out DIR] [--dest DIR] [--per-card] [--type T] [--min-confidence C]
+  skills [export|install|plugin|list] [--out DIR] [--dest DIR] [--per-card] [--approved-only] [--type T] [--min-confidence C]
   traces [--harness <name>] [--limit <n>]
   show <sessionId>
   search <query>
-  distill [--harness <name>] [--llm [--llm-url URL] [--llm-model M] [--llm-limit N]]
+  distill [--harness N] [--llm [--llm-url URL] [--llm-model M] [--llm-limit N] [--only-llm] [--full]]
   knowledge [--type <workflow|error_fix|command|convention|file_hotspot>]
+  knowledge candidates | approve <id|--all> | reject <id>     # review LLM-graded cards
   status
 
 Data is read-only on harness dirs (~/.dsh, ~/.claude); all writes go under
@@ -296,7 +297,8 @@ function cmdUnshare(args) {
 function cmdSkills(args) {
   const { flags, positional } = parseFlags(args);
   const sub = positional[0] || "export";
-  const cards = recall.loadKnowledge();
+  let cards = recall.loadKnowledge();
+  if (flags["approved-only"]) cards = cards.filter((c) => (c.status || "approved") === "approved");
   const gen = skills.generate(cards, {
     type: flags.type, minConfidence: parseFloat(flags["min-confidence"] || flags.confidence || "0") || 0,
   });
@@ -618,9 +620,13 @@ function cmdSearch(args) {
 
 async function cmdDistill(args) {
   const { flags } = parseFlags(args || []);
+  const approvals = require("../src/approvals");
+  const dstState = require("../src/distill-state");
   const traces = loadTraces({ harness: flags.harness });
-  let cards = distill(traces);
+  // Heuristics are deterministic + free, so always recomputed (unless curated-only).
+  const heuristic = flags["only-llm"] ? [] : distill(traces);
 
+  let llmCards = [];
   if (flags.llm) {
     const { distillLlm } = require("../src/distill-llm");
     const cfg = config.load();
@@ -628,23 +634,35 @@ async function cmdDistill(args) {
     const baseUrl = flags["llm-url"] || process.env.RATTA_LLM_URL || llmCfg.url || "http://127.0.0.1:8010/v1";
     const model = flags["llm-model"] || process.env.RATTA_LLM_MODEL || llmCfg.model || "auto";
     const apiKey = flags["llm-key"] || process.env.RATTA_LLM_KEY || llmCfg.key || "";
-    const limit = Number(flags["llm-limit"]) || 25;
-    const recent = traces.slice().sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).slice(0, limit);
-    console.log(`[llm] grading up to ${limit} recent traces via ${baseUrl} (${model})...`);
-    const llmCards = await distillLlm(recent, { baseUrl, model, apiKey, logger: (m) => console.log("  " + m) });
-    console.log(`[llm] ${llmCards.length} graded cards.`);
-    // Merge: keep heuristic coverage, add LLM-graded; an LLM card supersedes a
-    // same-title heuristic one.
-    const byKey = new Map();
-    for (const c of cards) byKey.set(c.title.toLowerCase(), c);
-    for (const c of llmCards) byKey.set(c.title.toLowerCase(), c);
-    cards = Array.from(byKey.values());
+    const limit = Number(flags["llm-limit"]) || 40;
+    const state = dstState.read();
+    let target = traces.slice().sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+    if (!flags.full) target = target.filter((t) => dstState.isNew(state, t)); // incremental
+    target = target.slice(0, limit);
+    // Preserve prior LLM cards whose source session is NOT being reprocessed (so an
+    // incremental run only adds/refreshes for new traces), unless --full.
+    const reprocessed = new Set(target.map((t) => t.sessionId));
+    const kept = flags.full ? [] : loadKnowledge().filter((c) => c.method === "llm" && !(c.sources || []).some((s) => reprocessed.has(s)));
+    console.log(`[llm] ${target.length} new/changed trace(s) -> ${baseUrl} (${model})${flags.full ? " [full]" : " [incremental]"}; keeping ${kept.length} prior LLM card(s)`);
+    const fresh = await distillLlm(target, { baseUrl, model, apiKey, logger: (m) => console.log("  " + m) });
+    const m = new Map();
+    for (const c of kept) m.set(c.title.toLowerCase(), c);
+    for (const c of fresh) m.set(c.title.toLowerCase(), c);
+    llmCards = Array.from(m.values());
+    for (const t of target) dstState.mark(state, t);
+    dstState.write(state);
   }
+
+  // Merge heuristic + LLM (LLM supersedes a same-title heuristic), apply approvals,
+  // drop rejected. Cards get a persisted `status` (heuristic=approved, llm=candidate
+  // unless reviewed) so `ratta knowledge approve|reject` and skills --approved-only work.
+  const byKey = new Map();
+  for (const c of heuristic) byKey.set(c.title.toLowerCase(), c);
+  for (const c of llmCards) byKey.set(c.title.toLowerCase(), c);
+  const cards = approvals.apply(Array.from(byKey.values()), { dropRejected: true });
 
   const kDir = knowledgeDir();
   fs.mkdirSync(kDir, { recursive: true });
-
-  // Clear existing cards (idempotent re-distill), then write the new set.
   for (const f of safeReaddir(kDir)) {
     if (f.endsWith(".json")) fs.rmSync(path.join(kDir, f), { force: true });
   }
@@ -652,33 +670,63 @@ async function cmdDistill(args) {
     fs.writeFileSync(path.join(kDir, `${card.id}.json`), JSON.stringify(card, null, 2), "utf8");
   }
 
-  const byType = {};
-  const byMethod = {};
+  const byType = {}; const byMethod = {}; const byStatus = {};
   for (const card of cards) {
     byType[card.type] = (byType[card.type] || 0) + 1;
-    const m = card.method || "heuristic";
-    byMethod[m] = (byMethod[m] || 0) + 1;
+    const mm = card.method || "heuristic"; byMethod[mm] = (byMethod[mm] || 0) + 1;
+    const st = card.status || "approved"; byStatus[st] = (byStatus[st] || 0) + 1;
   }
-
   console.log(`Distilled ${cards.length} cards from ${traces.length} traces:`);
   for (const [type, count] of Object.entries(byType).sort()) console.log(`  ${type}: ${count}`);
   console.log("  by method: " + Object.entries(byMethod).map(([k, v]) => `${k}=${v}`).join("  "));
+  console.log("  by status: " + Object.entries(byStatus).map(([k, v]) => `${k}=${v}`).join("  "));
 }
 
 function cmdKnowledge(args) {
-  const { flags } = parseFlags(args);
+  const { flags, positional } = parseFlags(args);
+  const sub = positional[0];
+  const approvals = require("../src/approvals");
+  const kDir = knowledgeDir();
+  const findCard = (id) => { try { return JSON.parse(fs.readFileSync(path.join(kDir, id + ".json"), "utf8")); } catch { return null; } };
+  function setStatus(card, status) {
+    approvals.set(card, status);
+    const f = path.join(kDir, card.id + ".json");
+    if (fs.existsSync(f)) { const c = findCard(card.id) || card; c.status = status; fs.writeFileSync(f, JSON.stringify(c, null, 2)); }
+  }
+
+  if (sub === "candidates") {
+    const cs = loadKnowledge().filter((c) => c.status === "candidate");
+    if (!cs.length) return console.log("no candidate cards. Run: ratta distill --llm");
+    cs.forEach((c) => console.log(`[candidate ${c.confidence}] ${c.title}  (${c.id})`));
+    console.log("\napprove: ratta knowledge approve <id> | --all [--type T] [--min-confidence C]\nreject:  ratta knowledge reject <id>");
+    return;
+  }
+  if (sub === "approve" || sub === "reject") {
+    const status = sub === "approve" ? "approved" : "rejected";
+    let targets = [];
+    if (flags.all) targets = loadKnowledge().filter((c) =>
+      (!flags.type || c.type === flags.type) &&
+      (flags["min-confidence"] == null || (c.confidence || 0) >= Number(flags["min-confidence"])) &&
+      (sub === "approve" ? c.status !== "approved" : c.status !== "rejected"));
+    else if (positional[1]) { const c = findCard(positional[1]); if (!c) { console.error("no card " + positional[1]); process.exit(1); } targets = [c]; }
+    else { console.error("Usage: ratta knowledge " + sub + " <id> | --all [--type T] [--min-confidence C]"); process.exit(1); }
+    for (const c of targets) setStatus(c, status);
+    console.log(`${sub}d ${targets.length} card(s).` + (sub === "reject" ? " Rejected cards are dropped on the next distill and excluded from skills." : ""));
+    return;
+  }
+  if (sub) { console.error("Usage: ratta knowledge [candidates | approve | reject] [id | --all ...]  (no subcommand = list)"); process.exit(1); }
+
   const cards = loadKnowledge();
   const filtered = flags.type ? cards.filter((c) => c.type === flags.type) : cards;
-
   if (filtered.length === 0) {
     console.log("No knowledge cards. Run: ratta distill");
     return;
   }
-
   filtered.sort((a, b) => (a.type < b.type ? -1 : a.type > b.type ? 1 : (a.title < b.title ? -1 : 1)));
   for (const card of filtered) {
     const src = Array.isArray(card.sources) ? card.sources.map((s) => s.sessionId || s).join(",") : "";
-    console.log(`[${card.type}] ${card.title}  (${card.id})${src ? "  <- " + src : ""}`);
+    const tag = (card.method ? "/" + card.method : "") + (card.status && card.status !== "approved" ? "/" + card.status : "");
+    console.log(`[${card.type}${tag}] ${card.title}  (${card.id})  conf ${card.confidence}${src ? "  <- " + src : ""}`);
   }
 }
 

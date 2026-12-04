@@ -190,6 +190,10 @@ function createServer({ handleMessage, token, store }) {
       sendJson(res, 200, dashboard.replay(store, session, url.searchParams.get("num"), url.searchParams.get("window")));
       return;
     }
+    if (req.method === "GET" && pathname === "/api/spans") {
+      sendJson(res, 200, dashboard.spans(store, url.searchParams.get("session") || url.searchParams.get("id") || ""));
+      return;
+    }
 
     // Share links: stable read-only session URLs at /s/<code>, minted via /api/share.
     if (req.method === "GET" && pathname.startsWith("/s/")) {
@@ -220,10 +224,12 @@ function createServer({ handleMessage, token, store }) {
     }
 
     if (req.method === "GET" && pathname === "/api/security-rules") {
-      const bySeverity = {};
-      for (const r of security.RULES) bySeverity[r.sev] = (bySeverity[r.sev] || 0) + 1;
-      sendJson(res, 200, { ok: true, count: security.RULES.length, bySeverity,
-        rules: security.RULES.map((r) => ({ rule: r.rule, severity: r.sev, category: r.category, owasp: r.owasp, posture: r.posture })) });
+      const bySeverity = {}; const byCategory = {};
+      for (const r of security.RULES) { bySeverity[r.sev] = (bySeverity[r.sev] || 0) + 1; byCategory[r.category] = (byCategory[r.category] || 0) + 1; }
+      for (const c of security.CORRELATIONS) { bySeverity[c.sev] = (bySeverity[c.sev] || 0) + 1; byCategory[c.category] = (byCategory[c.category] || 0) + 1; }
+      sendJson(res, 200, { ok: true, count: security.RULES.length + security.CORRELATIONS.length, bySeverity, byCategory,
+        rules: security.RULES.map((r) => ({ rule: r.rule, kind: "single", severity: r.sev, category: r.category, owasp: r.owasp, posture: r.posture })),
+        correlations: security.CORRELATIONS.map((c) => ({ rule: c.rule, kind: "correlation", severity: c.sev, category: c.category, owasp: c.owasp, explain: c.explain })) });
       return;
     }
 

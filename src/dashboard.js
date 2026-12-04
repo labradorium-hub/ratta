@@ -9,7 +9,7 @@
 // says so honestly — exactly as Beacon marks token_usage/findings "absent: unknown".
 
 const recall = require("./recall");
-const security = require("./security");
+const securityMod = require("./security");
 const summaryMod = require("./summary");
 const tokensMod = require("./tokens");
 const scanMod = require("./scan");
@@ -32,11 +32,16 @@ function stats(store) {
 }
 
 function recent(store, { harness, limit = 50 } = {}) {
-  // Recurring signal: a cwd appearing across many sessions (Beacon's is_recurring
-  // analog) — computed from the index, no file reads.
+  // Recurring signal (Beacon is_recurring analog): a workspace that keeps
+  // reappearing ACROSS DAYS (>=3 distinct days) or very frequently (>=4 sessions).
   const allEntries = store.entries({});
-  const cwdCount = {};
-  for (const r of allEntries) if (r.cwd) cwdCount[r.cwd] = (cwdCount[r.cwd] || 0) + 1;
+  const cwdCount = {}; const cwdDays = {};
+  for (const r of allEntries) {
+    if (!r.cwd) continue;
+    cwdCount[r.cwd] = (cwdCount[r.cwd] || 0) + 1;
+    const day = String(r.startedAt || "").slice(0, 10);
+    (cwdDays[r.cwd] = cwdDays[r.cwd] || new Set()).add(day);
+  }
   const scoped = harness ? allEntries.filter((r) => r.harness === harness) : allEntries;
   return scoped.slice(0, limit).map((r) => {
     const sum = r.summary;
@@ -56,7 +61,7 @@ function recent(store, { harness, limit = 50 } = {}) {
     return {
       id: r.id, harness: r.harness, title: r.sourcePath || r.cwd || r.id,
       cwd: r.cwd || "", model: r.model || null, branch: r.branch || null,
-      isRecurring: !!(r.cwd && (cwdCount[r.cwd] || 0) >= 4),
+      isRecurring: !!(r.cwd && (((cwdDays[r.cwd] && cwdDays[r.cwd].size) >= 3) || (cwdCount[r.cwd] || 0) >= 4)),
       eventCount, firstPrompt,
       startedAt: r.startedAt || r.ingestedAt || null, summary: summary || "",
     };
@@ -100,7 +105,7 @@ function knowledge(type) {
 
 // Per-trace lenses (all computed from ONE reconstructed trace, Beacon-style).
 // Rules are single-sourced from src/security.js (re-exported for back-compat).
-const SECURITY_RULES = security.RULES;
+const SECURITY_RULES = securityMod.RULES; // back-compat; rules single-sourced in security.js
 
 function lenses(store, id) {
   const trace = store.get(id);
@@ -108,7 +113,8 @@ function lenses(store, id) {
   const meta = { id: trace.sessionId, harness: trace.harness, cwd: trace.cwd || "",
     model: trace.model || null, startedAt: trace.startedAt, endedAt: trace.endedAt, count: ev.length };
 
-  const files = {}, tools = {}, mcp = {}, approvals = [], failures = [], security = [];
+  const files = {}, tools = {}, mcp = {}, approvals = [], failures = [];
+  let security = [];
   let tokens = { present: false, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0, cost: 0, byModel: {} };
   const MCP_RE = /^mcp__([^_]+)__(.+)$/; // Claude/DSH MCP naming: mcp__<server>__<tool>
 
@@ -134,7 +140,7 @@ function lenses(store, id) {
     }
     if (e.kind === "approval") approvals.push({ num, ts: e.ts, name: e.name || "approval", ok: e.ok, text: truncate(text, 500) });
     if (e.ok === false) failures.push({ num, kind: e.kind, name: e.name || "", ts: e.ts, text: truncate(text, 500) });
-    for (const r of SECURITY_RULES) if (r.re.test(hay)) security.push({ num, kind: e.kind, rule: r.rule, sev: r.sev, category: r.category, owasp: r.owasp, text: truncate(text, 300) });
+    void hay; // findings (single + correlation) computed once after the loop
     if (e.meta && e.meta.usage) {
       const u = e.meta.usage; tokens.present = true;
       const inp = u.input || 0, out = u.output || 0, cr = u.cacheRead || 0, cw = u.cacheWrite || 0, re = u.reasoning || 0;
@@ -146,6 +152,7 @@ function lenses(store, id) {
       b.input += inp; b.output += out; b.cacheRead += cr; b.total += tot;
     }
   }
+  security = securityMod.findingsForTrace(trace).map((f) => ({ num: f.num, kind: f.kind, rule: f.rule, sev: f.severity, category: f.category, owasp: f.owasp, text: truncate(f.text, 300) }));
   return {
     ok: true, meta,
     activity: ev.map((e, i) => ({ num: i + 1, kind: e.kind, role: e.role || null, name: e.name || null, ok: e.ok === undefined ? null : e.ok, ts: e.ts || null, text: String(e.text || "") })),
@@ -193,6 +200,24 @@ function replay(store, id, num, window) {
   const events = ev.map((e, i) => ({ num: i + 1, kind: e.kind, role: e.role, name: e.name, ts: e.ts, ok: e.ok, text: e.text }))
     .filter((x) => Math.abs(x.num - N) <= W);
   return { ok: true, sessionId: id, harness: trace.harness, num: N, window: W, total: ev.length, events };
+}
+
+// Span-tree timeline: reconstruct turn (prompt) spans and their child events from a
+// trace — Beacon's getTrace span view, derived from events (no storage change).
+function spans(store, id) {
+  let trace; try { trace = store.get(id); } catch { return { ok: false, error: "session not found", sessionId: id }; }
+  const ev = trace.events || [];
+  const turns = []; let cur = null;
+  for (let i = 0; i < ev.length; i++) {
+    const e = ev[i]; const num = i + 1;
+    if (e.kind === "prompt") { cur = { num, kind: "prompt", label: truncate(String(e.text || ""), 200), children: [] }; turns.push(cur); }
+    else if (e.kind === "meta") { /* usage markers are not timeline nodes */ }
+    else {
+      if (!cur) { cur = { num, kind: "start", label: "(before first prompt)", children: [] }; turns.push(cur); }
+      cur.children.push({ num, kind: e.kind, name: e.name || null, ok: e.ok === undefined ? null : e.ok, preview: truncate(String(e.text || ""), 90) });
+    }
+  }
+  return { ok: true, sessionId: id, harness: trace.harness, model: trace.model || null, totalEvents: ev.length, turns };
 }
 
 function topnav(active) {
@@ -291,7 +316,7 @@ function knowledgePage(type) {
 // ---------- session page with lens tabs ----------
 
 const TABS = [
-  { id: "activity", label: "Activity" }, { id: "files", label: "Files" }, { id: "tools", label: "Tools" },
+  { id: "activity", label: "Activity" }, { id: "timeline", label: "Timeline" }, { id: "files", label: "Files" }, { id: "tools", label: "Tools" },
   { id: "mcp", label: "MCP" },
   { id: "approvals", label: "Approvals" }, { id: "failures", label: "Failures" }, { id: "security", label: "Security" },
   { id: "tokens", label: "Tokens" },
@@ -335,6 +360,14 @@ function sessionPage(store, id, tab, opts) {
         (e.role ? " · " + esc(e.role) : "") + (e.name ? " · " + esc(e.name) : "") + (e.ok === false ? ' · <span class="no">FAILED</span>' : "") +
         (ts ? " · " + ts : "") + '</div><pre>' + esc(e.text || "(no text)") + "</pre></div>";
     }).join("") || '<div class="empty">no events</div>');
+  } else if (tab === "timeline") {
+    const S = spans(store, m.id);
+    const byNum = {}; for (const a of L.activity) byNum[a.num] = a;
+    content = (S.ok && S.turns.length) ? S.turns.map((tn) => {
+      const head = '<div class="ev" style="border-color:var(--amber)"><div class="h"><b>#' + tn.num + " " + esc(tn.kind) + "</b></div><pre>" + esc(tn.label || "(turn)") + "</pre>";
+      const kids = tn.children.map((c) => '<div style="margin:6px 0 0 18px;font-size:13px"><a href="/session/' + encodeURIComponent(m.id) + "?tab=activity&focus=" + c.num + '" style="color:var(--mut);text-decoration:none">#' + c.num + "</a> " + esc(c.kind) + (c.name ? ' · <code>' + esc(c.name) + "</code>" : "") + (c.ok === false ? ' · <span class="no">FAILED</span>' : "") + (c.preview ? ' <span style="color:var(--mut)">— ' + esc(c.preview) + "</span>" : "") + "</div>").join("");
+      return head + kids + "</div>";
+    }).join("") : '<div class="empty">no turns in this trace</div>';
   } else if (tab === "files") {
     content = L.files.length ? "<table><tr><th>File</th><th>Times touched</th></tr>" +
       L.files.map((f) => "<tr><td><code>" + esc(f.name) + "</code></td><td>" + f.count + "</td></tr>").join("") + "</table>"
@@ -354,8 +387,8 @@ function sessionPage(store, id, tab, opts) {
     content = L.failures.length ? L.failures.map((f) => '<div class="item"><div class="top"><span class="badge">' + esc(f.kind) + '</span><span class="no">failed</span><span class="t">#' + f.num + " " + esc(f.name) + "</span></div>" +
       '<div class="sum">' + esc(f.text) + "</div></div>").join("") : '<div class="empty">no failures recorded</div>';
   } else if (tab === "security") {
-    content = L.security.length ? "<table><tr><th>Severity</th><th>Rule</th><th>Category</th><th>OWASP-LLM</th><th>Event</th><th>Context</th></tr>" +
-      L.security.map((s) => '<tr><td class="sev-' + s.sev + '">' + s.sev + "</td><td>" + esc(s.rule) + "</td><td>" + esc(s.category || "") + '</td><td><span style="color:var(--mut)">' + esc(s.owasp || "") + '</span></td><td>#' + s.num + " " + esc(s.kind) + "</td><td><code>" + esc(truncate(s.text, 160)) + "</code></td></tr>").join("") + "</table>"
+    content = L.security.length ? "<table><tr><th>Severity</th><th>Rule</th><th>Kind</th><th>Category</th><th>OWASP-LLM</th><th>Event</th><th>Context</th></tr>" +
+      L.security.map((s) => '<tr><td class="sev-' + s.sev + '">' + s.sev + "</td><td>" + esc(s.rule) + '</td><td><span style="color:' + (s.kind === "correlation" ? "var(--blue)" : "var(--mut)") + '">' + esc(s.kind) + "</td><td>" + esc(s.category || "") + '</td><td><span style="color:var(--mut)">' + esc(s.owasp || "") + '</span></td><td>#' + s.num + "</td><td><code>" + esc(truncate(s.text, 160)) + "</code></td></tr>").join("") + "</table>"
       : '<div class="empty">no risky patterns detected (heuristic scan)</div>';
   } else if (tab === "tokens") {
     const n = (x) => (x || 0).toLocaleString("en-US");
@@ -392,4 +425,4 @@ function sessionPage(store, id, tab, opts) {
   return doc("Ratta — " + m.harness + " · " + m.id, topnav("home") + head);
 }
 
-module.exports = { stats, recent, search, knowledge, lenses, replay, page, knowledgePage, sessionPage };
+module.exports = { stats, recent, search, knowledge, lenses, replay, spans, page, knowledgePage, sessionPage };
