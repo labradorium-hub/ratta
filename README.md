@@ -5,7 +5,7 @@
 **Local-first, cross-harness memory for AI coding agents.**
 
 You run agents across several tools and machines — Claude Code, Codex, Cursor,
-Antigravity, DSH, … Every one solves the same little problems and then forgets them,
+Antigravity, OpenCode, DSH, … Every one solves the same little problems and then forgets them,
 and none of them tells the others. **Ratta gives them one shared memory**: it captures
 the history of your agent sessions (and your own notes), distills reusable knowledge,
 and serves it back to whichever agent you're using — so **a problem one agent solved
