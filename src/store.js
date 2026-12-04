@@ -70,69 +70,59 @@ function traceFilePath(harness, sessionId) {
  * Idempotent: re-ingesting the same (harness, sessionId) replaces the file and index entry.
  * @param {object} trace - A valid Trace object (from makeTrace or compatible)
  */
-function ingest(trace) {
+// Write ONE trace's JSONL file + set its index entry in the given (in-memory) index.
+// Does NOT touch the index file — callers own that (single write per batch).
+function ingestOne(index, trace) {
   if (!trace || !trace.harness || !trace.sessionId) {
     throw new Error("ingest: trace must have harness and sessionId");
   }
-
   ensureDirs();
 
   const finalPath = traceFilePath(trace.harness, trace.sessionId);
-  const tmpPath = finalPath + ".tmp." + process.pid + "." + Date.now();
+  const tmpPath = finalPath + ".tmp." + process.pid + "." + Date.now() + "." + Math.random().toString(36).slice(2, 6);
 
-  // Build JSONL content: line 1 = header (metadata), rest = events
   const header = {
-    harness: trace.harness,
-    sessionId: trace.sessionId,
-    sourcePath: trace.sourcePath,
-    cwd: trace.cwd,
-    startedAt: trace.startedAt,
-    endedAt: trace.endedAt,
-    model: trace.model,
+    harness: trace.harness, sessionId: trace.sessionId, sourcePath: trace.sourcePath,
+    cwd: trace.cwd, startedAt: trace.startedAt, endedAt: trace.endedAt, model: trace.model,
   };
-
   const lines = [JSON.stringify(header)];
   const events = Array.isArray(trace.events) ? trace.events : [];
-  for (const ev of events) {
-    lines.push(JSON.stringify(ev));
-  }
-
-  const content = lines.join("\n") + "\n";
-  fs.writeFileSync(tmpPath, content, "utf8");
+  for (const ev of events) lines.push(JSON.stringify(ev));
+  fs.writeFileSync(tmpPath, lines.join("\n") + "\n", "utf8");
   fs.renameSync(tmpPath, finalPath);
 
-  // Compute summary
   const summary = summarise(trace);
-
-  // Compact searchable blob kept in the index so `search`/recall can score
-  // without re-reading every trace file (avoids a multi-second full reload as
-  // the corpus grows). Capped to bound index size.
   let searchText = "";
   {
     const parts = [trace.harness || "", trace.model || "", trace.cwd || "", trace.sessionId || ""];
-    for (const ev of events) {
-      if (ev.text) parts.push(ev.text);
-      if (ev.name) parts.push(ev.name);
-    }
+    for (const ev of events) { if (ev.text) parts.push(ev.text); if (ev.name) parts.push(ev.name); }
     searchText = parts.join(" ").replace(/\s+/g, " ").slice(0, 6000);
   }
 
-  // Update index
-  const index = readIndex();
-  index[trace.sessionId] = {
-    harness: trace.harness,
-    cwd: trace.cwd,
-    startedAt: trace.startedAt,
-    path: finalPath,
-    sourcePath: trace.sourcePath || null,
-    model: trace.model || null,
-    branch: readBranch(trace.cwd),
-    searchText,
-    summary,
-    agg: traceAggregates(trace),
-    ingestedAt: new Date().toISOString(),
+  const entry = {
+    harness: trace.harness, cwd: trace.cwd, startedAt: trace.startedAt, path: finalPath,
+    sourcePath: trace.sourcePath || null, model: trace.model || null, branch: readBranch(trace.cwd),
+    searchText, summary, agg: traceAggregates(trace), ingestedAt: new Date().toISOString(),
   };
+  index[trace.sessionId] = entry;
+  return entry;
+}
+
+// Single-trace ingest (unchanged external behaviour): load index, mutate one, write once.
+function ingest(trace) {
+  const index = readIndex();
+  ingestOne(index, trace);
   writeIndexAtomic(index);
+}
+
+// Batch ingest: load index ONCE, write ONCE. Turns O(n²) full-corpus ingest into O(n).
+function ingestMany(traces) {
+  const list = Array.isArray(traces) ? traces : [];
+  if (!list.length) return 0;
+  const index = readIndex();
+  for (const t of list) ingestOne(index, t);
+  writeIndexAtomic(index);
+  return list.length;
 }
 
 /**
@@ -266,4 +256,4 @@ function entries(opts = {}) {
   return rows;
 }
 
-module.exports = { ingest, list, get, status, searchableTraces, entries };
+module.exports = { ingest, ingestMany, list, get, status, searchableTraces, entries };

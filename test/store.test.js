@@ -195,4 +195,18 @@ describe("store", () => {
     const files = fs.readdirSync(path.join(tmpDir, "traces"));
     assert.equal(files.length, 1);
   });
+
+  it("ingestMany: persists all traces via a single index write; idempotent", () => {
+    const mk = (id) => makeTrace({ harness: "notes", sessionId: id, sourcePath: "/p/" + id, cwd: "/p",
+      startedAt: "2026-01-01T00:00:00.000Z", endedAt: "2026-01-01T00:00:01.000Z", model: "t-model",
+      events: [{ kind: "prompt", role: "user", text: "hello " + id, ts: 1 }] });
+    const a = mk("bulk-1"), b = mk("bulk-2");
+    assert.equal(store.ingestMany([a, b]), 2);
+    assert.ok(store.get("bulk-1")); assert.ok(store.get("bulk-2"));
+    const before = Object.keys(store.entries()).length;
+    store.ingestMany([a]); // re-ingest one: replaces, no duplicate
+    assert.equal(Object.keys(store.entries()).length, before);
+    assert.equal(store.ingestMany([]), 0); // empty is a no-op, no crash
+  });
 });
+
