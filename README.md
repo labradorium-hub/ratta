@@ -26,9 +26,9 @@ doesn't have to be re-learned by another.**
 │ adapters:   │→  │ ~/.ratta/traces/*.json│→  │ MCP tools (search/      │
 │ claude,     │   │ index.json (searchable│   │ knowledge/recent) +     │
 │ codex,cursor│   │ searchText blob)      │   │ CLI `ratta search` +    │
-│ dsh,antigrav│   │ knowledge/*.json cards│   │ HTTP hub for other devs │
+│ dsh,opencode│   │ knowledge/*.json cards│   │ HTTP hub for other devs │
 │ notes,.md   │   └──────────────────────┘   └─────────────────────────┘
-└─────────────┘        distill: traces→cards
+└─────────────┘        distill: traces→cards · serve: dashboard / security / skills
 ```
 
 1. **Capture** — adapters read each harness's on-disk session files and your markdown
@@ -36,10 +36,22 @@ doesn't have to be re-learned by another.**
 2. **Store** — traces are written as JSONL under `RATTA_HOME` (default `~/.ratta`) plus a
    compact index so search stays fast as the corpus grows.
 3. **Distill** — `ratta distill` pulls reusable **knowledge cards** out of the traces
-   (error→fix, workflows, conventions, file hotspots).
-4. **Recall** — agents call the MCP tools (`ratta_search`, `ratta_knowledge`,
-   `ratta_recent`); you can also search from the CLI or over an authenticated HTTP hub
-   shared across devices.
+   (error→fix, workflows, conventions, file hotspots, insights). Add `--llm` to grade them
+   with a **local model** (any OpenAI-compatible endpoint, e.g. your own engine) — LLM cards
+   arrive as **candidates** you review with `ratta knowledge approve|reject`; heuristics are
+   trusted by default. Re-distill is **incremental** (only new/changed sessions are re-graded).
+4. **Recall** — agents call the MCP tools (`ratta_search`, `ratta_knowledge`, `ratta_recent`,
+   `ratta_get`, `ratta_knowledge_context`); you can also search from the CLI or over an
+   authenticated HTTP hub shared across devices.
+5. **Review** — the same HTTP hub serves a **local-first dashboard**: per-harness overview,
+   session lenses (**Activity, Timeline span-tree, Files, Tools, MCP, Approvals, Failures,
+   Security, Tokens**), around-event replay, cross-session **security findings**, and shareable
+   read-only links. Distilled knowledge also exports as **Agent Skills** (`ratta skills`).
+
+> **Security engine:** every trace is scanned against an OWASP-LLM-classified rule set —
+> single-event rules plus multi-event **correlation** rules (e.g. *secret-read → network
+> exfil*, *failed command → sudo retry*) — and the rule set is **user-extensible** (drop JSON
+> into `~/.ratta/security-rules/`; see `ratta security list`).
 
 > **The one rule:** Ratta captures a session **wherever its transcript is written.**
 > If a harness logs to disk on a machine Ratta can read (directly or via a push/pull),
@@ -77,16 +89,21 @@ Ratta speaks **MCP** (Model Context Protocol). Register it once per agent:
   node bin/ratta-mcp.js --http --host 0.0.0.0 --port 8791    # token via RATTA_MCP_TOKEN
   # then register in that agent pointing at http://HOST:8791/mcp  (Bearer token)
   ```
-  Endpoints: `POST /mcp` (JSON-RPC), `POST /ingest` (push traces), `GET /healthz`.
+  Endpoints: `POST /mcp` (JSON-RPC), `POST /ingest` (push traces), `GET /healthz`, **and a
+  local-first dashboard** — `GET /` (overview + session lenses), `GET /api/{stats,recent,search,
+  knowledge,findings,security-rules,spans,event,tokens,summary}`, `/skills/SKILL.md`, and
+  read-only share links at `/s/:code`.
 - **DSH** and other MCP-capable harnesses: add the same stdio/HTTP server to their MCP config.
 
 The MCP tools:
 
 | Tool | Purpose |
 |---|---|
-| `ratta_search {query, harness?, limit?}` | rank past sessions + knowledge for a query (loads the whole store server-side) |
+| `ratta_search {query, harness?, limit?}` | rank past sessions + knowledge for a query (index-only, fast on large corpora) |
 | `ratta_knowledge {type?}` | list distilled cards |
-| `ratta_recent {harness?, limit?}` | most recent captured sessions |
+| `ratta_recent {harness?, limit?}` | most recent captured sessions (with event count, first prompt, branch, recurring) |
+| `ratta_get {sessionId}` | fetch one captured session as a full reconstructed trace |
+| `ratta_knowledge_context {query}` | the most relevant distilled cards for a task, small enough to inject |
 
 ---
 
@@ -122,6 +139,7 @@ export RATTA_MCP_TOKEN=<secret>                    # protects the HTTP hub
 | **Generic markdown notes** | any folder(s) of `.md` | ✅ shipped (frontmatter + heading events) |
 | **Codex CLI** | `~/.codex/sessions/YYYY/MM-DD/rollout-*.jsonl` | ✅ shipped — **validated** against a real Codex capture (session_meta / event_msg / response_item; numeric ts; model+cwd extracted) |
 | **Cursor** | `~/.cursor/projects/<proj>/agent-transcripts/<id>/<id>.jsonl` | ✅ shipped — **validated** against a real capture (`{role,message:{content:[{type,text}]}}`; `<timestamp>` → epoch-ms; prompt/response/tool; ignores the locked sqlite stores) |
+| **OpenCode** | `~/.local/share/opencode/opencode.db` (SQLite) | ✅ shipped — read via Node stdlib `node:sqlite` (no npm deps); maps `session→message→part` (text/tool/bash/patch/step-finish) into canonical events + token usage |
 | **Web chat (claude.ai / ChatGPT)** | browser | ✅ shipped via MV3 extension (`extension/`) + `ratta ingest webchat --from` (DOM selectors are best-effort) |
 
 One-command recall wiring: `ratta install --client <claude|dsh|codex|cursor|generic> [--http] [--apply]`.
@@ -153,8 +171,9 @@ See **[docs/deploy-hub.md](docs/deploy-hub.md)**.
 ```bash
 node --test          # 100% stdlib tests, no install step
 ```
-Layout: `src/` engine (model, adapters, store, search, distill, recall, mcp),
-`bin/` CLI + MCP server, `test/` fixtures + node:test.
+Layout: `src/` engine (model, adapters, store, search, aggregate, distill, distill-llm,
+llm, security, dashboard, share, skills, recall, mcp, mcp-http, approvals, distill-state,
+ingest-state), `bin/` CLI + MCP server, `extension/` web-chat MV3, `test/` fixtures + node:test.
 
 ## License
 

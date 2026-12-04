@@ -7,7 +7,8 @@ on many devices, run a **hub** and move other machines' history into it.
 
 ```bash
 RATTA_MCP_TOKEN=<secret> node bin/ratta-mcp.js --http --host 0.0.0.0 --port 8791
-# endpoints: POST /mcp (JSON-RPC), POST /ingest (push traces), GET /healthz
+# endpoints: POST /mcp (JSON-RPC), POST /ingest (push traces), GET /healthz,
+#            GET / (dashboard) + GET /api/* + GET /s/:code (read-only share links)
 ```
 Make it a service (systemd/launchd) with the token from an env file. Keep it LAN/tailnet
 trusted, or front it with TLS + auth before exposing publicly.
@@ -48,5 +49,7 @@ the hub if that server is the hub.
 ## Refresh cadence
 
 Capture is point-in-time — run `ingest` (or your pull/push job) on a timer, and
-`ratta distill` periodically. Search itself needs no refresh (the hub reads the store
+`ratta distill` periodically. Both are now **incremental and cheap to run often**: `ingest`
+skips sources unchanged since last time (`--refresh` to force), and `distill --llm` only
+re-grades new/changed sessions. Search itself needs no refresh (the hub reads the store
 index per request).

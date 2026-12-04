@@ -16,3 +16,12 @@ Ratta is dependency-free Node (≥18). Run tests with `node --test` — no insta
 
 Events are content-addressed by `(harness, sessionId)`, so ingest is idempotent —
 a real sample file + its test is the safest way to prove correctness.
+
+## Notes
+- A harness's history isn't always files: **OpenCode** stores everything in one SQLite DB,
+  read with the Node stdlib `node:sqlite` (see `src/adapters/opencode.js`) — still zero deps.
+- Shared, single-source subsystems to reuse rather than duplicate: `src/security.js`
+  (rules + correlations, user-extensible via `~/.ratta/security-rules/`), `src/keys.js`
+  (fuzzy card identity), `src/dashboard.js` (HTML + JSON lenses), `src/aggregate.js`
+  (per-trace index rollups), and the `*-state.json` ledgers for incremental ingest/distill.
+- Add a `node:test` file per feature (grounded on a real fixture); `node --test` must stay green.
