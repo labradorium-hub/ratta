@@ -31,7 +31,7 @@ What's shipped vs planned for Ratta as a general asset.
   a global **token rollup + coverage honesty** (`/api/tokens` — which harnesses actually report
   tokens, derived not hardcoded), richer **search filters** (model / event-kind / cwd / since /
   until), session **event-count + first-prompt** in the list, an **MCP-tool split** lens
-  (`mcp__<server>__<tool>`), a **26-rule security** scan (22 single-event + 4 multi-event correlation rules) with **OWASP-LLM category + severity +
+  (`mcp__<server>__<tool>`), a **security engine** (22 built-in single-event + **12 declarative correlation** rules, **user-extensible** via `~/.ratta/security-rules/*.json`, mtime-cached — `ratta security list`) with **OWASP-LLM category + severity +
   posture** per rule, a **cross-session findings** endpoint (`/api/findings`) and a rule
   **catalog** (`/api/security-rules`), **around-event replay** (`/api/event?session&num&window`
   + a click-to-replay focus view), a **span-tree Timeline** (`/api/spans`), session **branch + day-span is_recurring** detail, `ratta skills
@@ -61,11 +61,13 @@ What's shipped vs planned for Ratta as a general asset.
   reach without an on-device collector.)
 - **`ratta install --client`** — shipped (claude/dsh apply; codex/cursor/generic emit
   config snippets). Auto-apply writers for more clients are future work.
-- **LLM-distillation tuning** — incremental re-distill + the candidate/approve/reject review flow
-  now ship; remaining is rubric tuning (sharper prompts, dedup across sessions) and batching for
-  very large corpora.
-- **Correlation-rule growth** — 4 multi-event correlation rules ship; Beacon ships ~99 CEL rules
-  incl. richer cross-step correlation. Growing Ratta's set (and a tiny CEL-like matcher) is future.
+- **LLM-distillation** — incremental re-distill + the candidate/approve/reject review flow + a
+  tuned rubric (≤4 cards/session, scope-tagged, actionable) + **fuzzy cross-session de-dup**
+  (`src/keys.normKey` — re-phrased lessons collapse to one identity) ship. Remaining: batching for
+  very large corpora and quality scoring of the cards themselves.
+- **Correlation-rule growth** — 12 declarative correlation rules ship via a tiny predicate
+  matcher (`seq`/`evMatch`) + user-rule loading; Beacon ships ~99 CEL rules. Growing the built-in
+  set and supporting user **correlation** specs (not just single-event regex) is future work.
 - **De-dup / identity across devices** — correlate the same person's sessions across
   machines (shared vault / repo push already overlaps content).
 - **Dashboard hardening** — the read-only dashboard/sharing are LAN-trust (no auth on the
