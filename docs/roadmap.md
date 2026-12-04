@@ -85,8 +85,9 @@ Beacon is a much larger, partly-enterprise product; Ratta is a zero-dependency l
 does NOT fake these (they need hosted services or a 20× codebase): Beacon Cloud forwarding +
 OTel collector + SIEM destination packs (Splunk/Datadog/Elastic/Sentinel/…), the policy-
 enforcement seam, the `intel.beacon.sh` MCP/skill reputation index, cross-runtime session
-*handoff*, git-commit↔session linking, ~27 harness adapters (Ratta ships 6: DSH, Claude Code,
-Codex, Cursor, Antigravity, notes + web-chat), and a **strictly sandboxed custom-lens system**
+*handoff*, git-commit↔session linking, ~27 harness adapters (Ratta ships 7: DSH, Claude Code,
+Codex, Cursor, Antigravity, OpenCode (its SQLite store via Node stdlib `node:sqlite`), notes +
+web-chat), and a **strictly sandboxed custom-lens system**
 with a versioned `beacon.lens.v1` data contract. Beacon's *distillation* is LLM-backed via a
 paid external evaluator; **Ratta now closes that gap locally** with `distill --llm` (your own
 engine, no paid service, falls back to heuristics when the engine is down) — so the one
