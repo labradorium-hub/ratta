@@ -626,7 +626,9 @@ async function cmdDistill(args) {
   // Heuristics are deterministic + free, so always recomputed (unless curated-only).
   const heuristic = flags["only-llm"] ? [] : distill(traces);
 
-  let llmCards = [];
+  // Preserve previously-distilled LLM cards across runs — plain `distill` must not
+  // wipe curated knowledge. --full discards them for a clean regeneration.
+  let llmCards = flags.full ? [] : loadKnowledge().filter((c) => c.method === "llm");
   if (flags.llm) {
     const { distillLlm } = require("../src/distill-llm");
     const cfg = config.load();
@@ -642,7 +644,7 @@ async function cmdDistill(args) {
     // Preserve prior LLM cards whose source session is NOT being reprocessed (so an
     // incremental run only adds/refreshes for new traces), unless --full.
     const reprocessed = new Set(target.map((t) => t.sessionId));
-    const kept = flags.full ? [] : loadKnowledge().filter((c) => c.method === "llm" && !(c.sources || []).some((s) => reprocessed.has(s)));
+    const kept = llmCards.filter((c) => !(c.sources || []).some((s) => reprocessed.has(s)));
     console.log(`[llm] ${target.length} new/changed trace(s) -> ${baseUrl} (${model})${flags.full ? " [full]" : " [incremental]"}; keeping ${kept.length} prior LLM card(s)`);
     const fresh = await distillLlm(target, { baseUrl, model, apiKey, logger: (m) => console.log("  " + m) });
     const m = new Map();
