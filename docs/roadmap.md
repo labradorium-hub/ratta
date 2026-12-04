@@ -31,10 +31,10 @@ What's shipped vs planned for Ratta as a general asset.
   a global **token rollup + coverage honesty** (`/api/tokens` — which harnesses actually report
   tokens, derived not hardcoded), richer **search filters** (model / event-kind / cwd / since /
   until), session **event-count + first-prompt** in the list, an **MCP-tool split** lens
-  (`mcp__<server>__<tool>`), a **16-rule security** scan with **OWASP-LLM category + severity +
+  (`mcp__<server>__<tool>`), a **26-rule security** scan (22 single-event + 4 multi-event correlation rules) with **OWASP-LLM category + severity +
   posture** per rule, a **cross-session findings** endpoint (`/api/findings`) and a rule
   **catalog** (`/api/security-rules`), **around-event replay** (`/api/event?session&num&window`
-  + a click-to-replay focus view), session **branch + is_recurring** detail, `ratta skills
+  + a click-to-replay focus view), a **span-tree Timeline** (`/api/spans`), session **branch + day-span is_recurring** detail, `ratta skills
   install|plugin` (drop-in `~/.claude/skills` + a Beacon-style multi-runtime plugin bundle),
   and the `ratta_get` / `ratta_knowledge_context` MCP tools. All aggregate rollups read
   **precomputed per-trace index aggregates** (`src/aggregate.js`) so the overview is ~0.1s over
@@ -44,7 +44,7 @@ What's shipped vs planned for Ratta as a general asset.
   local engine (e.g. flash-next/Orca) with a Beacon-style rubric, and emit **graded, high-value**
   knowledge cards (confidence-gated, low-value noise dropped, tagged `method:"llm"`), merged over
   the heuristic set. Optional + fallback-safe: if the engine is down, heuristics stand and distill
-  never fails.
+  never fails. **Curated + incremental**: cards carry a review `status` (heuristic=approved, LLM=candidate) persisted in `~/.ratta/approvals.json` so re-distill keeps reviews; `ratta knowledge candidates|approve|reject [--all --min-confidence C --type T]`, `skills … --approved-only`, `--only-llm`, and `~/.ratta/distill-state.json` content-hashes so `--llm` re-distills only new/changed traces (`--full` to regenerate).
 - 100% Node-stdlib tests (`node --test`), no runtime dependencies.
 
 ## Planned
@@ -61,9 +61,11 @@ What's shipped vs planned for Ratta as a general asset.
   reach without an on-device collector.)
 - **`ratta install --client`** — shipped (claude/dsh apply; codex/cursor/generic emit
   config snippets). Auto-apply writers for more clients are future work.
-- **LLM-distillation tuning** — `distill --llm` ships (local engine, fallback-safe); future work
-  is rubric tuning, incremental re-distill (only new traces), and an approval workflow so LLM
-  cards can be reviewed before they feed the skills export.
+- **LLM-distillation tuning** — incremental re-distill + the candidate/approve/reject review flow
+  now ship; remaining is rubric tuning (sharper prompts, dedup across sessions) and batching for
+  very large corpora.
+- **Correlation-rule growth** — 4 multi-event correlation rules ship; Beacon ships ~99 CEL rules
+  incl. richer cross-step correlation. Growing Ratta's set (and a tiny CEL-like matcher) is future.
 - **De-dup / identity across devices** — correlate the same person's sessions across
   machines (shared vault / repo push already overlaps content).
 - **Dashboard hardening** — the read-only dashboard/sharing are LAN-trust (no auth on the
