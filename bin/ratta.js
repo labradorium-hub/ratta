@@ -132,7 +132,7 @@ function help() {
 Usage: ratta <command> [options]
 
 Commands:
-  ingest [dsh|claude|notes|antigravity|codex|cursor|webchat|all] [--dsh-root <home>] [--claude-root <home>] [--notes-root <dir>] [--antigravity-root <dir>] [--codex-root <home>] [--from <file>] [--home <home>]
+  ingest [dsh|claude|notes|antigravity|codex|cursor|webchat|all] [--dsh-root <home>] [--claude-root <home>] [--notes-root <dir>] [--antigravity-root <dir>] [--codex-root <home>] [--from <file>] [--home <home>] [--refresh]
   ship [dsh|claude|all] --to <url> [--token <t>] [--dsh-root <home>] [--claude-root <home>]
   init [--force]
   install --client <claude|dsh|codex|cursor|generic> [--http|--stdio] [--url H] [--token T] [--apply]
@@ -164,10 +164,17 @@ function cmdIngest(args) {
   const homeDir = flags.home || os.homedir();
   const dshRoot = flags["dsh-root"] || homeDir;
   const claudeRoot = flags["claude-root"] || homeDir;
+  const refresh = !!flags.refresh;
+  const istate = require("../src/ingest-state");
+  const state = istate.read();
+  let skipped = 0;
+  const skipIfUnchanged = (src) => { if (refresh) return false; if (istate.shouldSkip(state, src)) { skipped++; return true; } return false; };
 
-  // Collect every trace, then write the index ONCE (store.ingestMany) — avoids an
-  // O(n²) full index read+rewrite per trace during a large `ingest all`.
+  // Collect NEW/changed traces, then write the index ONCE (store.ingestMany) — O(n),
+  // and sources whose mtime+size match the ledger are skipped (no re-parse).
   const pending = [];
+  const marked = [];
+  const take = (src, tr) => { pending.push(tr); marked.push(src); };
   let dshCount = 0;
   let claudeCount = 0;
   let notesCount = 0;
@@ -175,14 +182,16 @@ function cmdIngest(args) {
 
   if (target === "dsh" || target === "all") {
     for (const s of dshAdapter.discover(dshRoot)) {
-      try { pending.push(dshAdapter.parse(s.file)); dshCount++; }
+      if (skipIfUnchanged(s.file)) continue;
+      try { take(s.file, dshAdapter.parse(s.file)); dshCount++; }
       catch (e) { errors.push(`dsh ${s.sessionId}: ${e.message}`); }
     }
   }
 
   if (target === "claude" || target === "all") {
     for (const s of claudeAdapter.discover(claudeRoot)) {
-      try { pending.push(claudeAdapter.parse(s.file)); claudeCount++; }
+      if (skipIfUnchanged(s.file)) continue;
+      try { take(s.file, claudeAdapter.parse(s.file)); claudeCount++; }
       catch (e) { errors.push(`claude ${s.sessionId}: ${e.message}`); }
     }
   }
@@ -194,7 +203,8 @@ function cmdIngest(args) {
     if (notesRoots.length === 0) notesRoots = config.load().notesRoots;
     if (notesRoots.length > 0) {
       for (const file of notesAdapter.discover(notesRoots)) {
-        try { const trace = notesAdapter.parseFile(file); if (trace) { pending.push(trace); notesCount++; } }
+        if (skipIfUnchanged(file)) continue;
+        try { const trace = notesAdapter.parseFile(file); if (trace) { take(file, trace); notesCount++; } }
         catch (e) { errors.push(`notes ${file}: ${e.message}`); }
       }
     }
@@ -206,7 +216,9 @@ function cmdIngest(args) {
     if (agRoots.length === 0) agRoots = config.load().antigravityRoots;
     if (agRoots.length > 0) {
       for (const s of antigravityAdapter.discover(agRoots)) {
-        try { pending.push(antigravityAdapter.parseSession(s.dir)); agCount++; }
+        const src = s.dir || s.file;
+        if (skipIfUnchanged(src)) continue;
+        try { take(src, antigravityAdapter.parseSession(s.dir)); agCount++; }
         catch (e) { errors.push(`antigravity ${s.sessionId}: ${e.message}`); }
       }
     }
@@ -215,7 +227,8 @@ function cmdIngest(args) {
   let codexCount = 0;
   if (target === "codex" || target === "all") {
     for (const s of codexAdapter.discover(flags["codex-root"] ? [flags["codex-root"]] : null)) {
-      try { const tr = codexAdapter.parseSession(s.file); if (tr) { pending.push(tr); codexCount++; } }
+      if (skipIfUnchanged(s.file)) continue;
+      try { const tr = codexAdapter.parseSession(s.file); if (tr) { take(s.file, tr); codexCount++; } }
       catch (e) { errors.push(`codex ${s.sessionId}: ${e.message}`); }
     }
   }
@@ -223,7 +236,8 @@ function cmdIngest(args) {
   let cursorCount = 0;
   if (target === "all" || target === "cursor") {
     for (const s of cursorAdapter.discover(flags["cursor-root"] ? [flags["cursor-root"]] : null)) {
-      try { const tr = cursorAdapter.parseSession(s.file, { sessionId: s.sessionId }); if (tr) { pending.push(tr); cursorCount++; } }
+      if (skipIfUnchanged(s.file)) continue;
+      try { const tr = cursorAdapter.parseSession(s.file, { sessionId: s.sessionId }); if (tr) { take(s.file, tr); cursorCount++; } }
       catch (e) { errors.push(`cursor ${s.sessionId}: ${e.message}`); }
     }
   }
@@ -240,10 +254,14 @@ function cmdIngest(args) {
     }
   }
 
-  try { store.ingestMany(pending); }
+  try {
+    store.ingestMany(pending);
+    for (const src of marked) istate.mark(state, src); // only record after a successful write
+    istate.write(state);
+  }
   catch (e) { console.error(`ingest: index write failed: ${e.message}`); process.exit(1); }
 
-  console.log(`Ingested: ${dshCount} dsh, ${claudeCount} claude, ${notesCount} notes, ${agCount} antigravity, ${codexCount} codex, ${cursorCount} cursor, ${webCount} webchat (skipped ${errors.length})`);
+  console.log(`Ingested: ${dshCount} dsh, ${claudeCount} claude, ${notesCount} notes, ${agCount} antigravity, ${codexCount} codex, ${cursorCount} cursor, ${webCount} webchat (skipped ${errors.length} errors, ${skipped} unchanged)`);
   for (const err of errors.slice(0, 5)) console.error(`  - ${err}`);
 }
 
