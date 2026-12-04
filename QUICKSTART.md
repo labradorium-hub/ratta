@@ -40,6 +40,8 @@ Optional, higher-quality cards: grade distillation with a **local model** (any O
 endpoint) and **review** the result before it ships:
 ```bash
 node bin/ratta.js distill --llm --llm-url http://127.0.0.1:8010/v1   # LLM cards arrive as candidates
+node bin/ratta.js distill --llm --only-llm    # curated LLM cards only (drop heuristics)
+node bin/ratta.js distill --llm --all-traces  # grade everything (default caps at 40/session)
 node bin/ratta.js knowledge candidates                              # see what needs review
 node bin/ratta.js knowledge approve --all --min-confidence 0.8      # promote the good ones
 ```
