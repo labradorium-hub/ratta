@@ -234,3 +234,10 @@ test("search: since filter excludes older sessions (real store path)", async () 
   const q = await (await fetch(base() + "/api/search?q=e&since=2099-01-01")).json();
   assert.equal(q.hits.length, 0);
 });
+
+test("security-rules catalog + around-event replay (public)", async () => {
+  const s = await (await fetch(base() + "/api/security-rules")).json();
+  assert.equal(s.ok, true); assert.ok(s.rules.length >= 12); assert.ok(s.rules[0].owasp && s.rules[0].severity);
+  const e = await (await fetch(base() + "/api/event?session=s1&num=2&window=1")).json();
+  assert.equal(e.ok, true); assert.equal(e.sessionId, "s1"); assert.ok(Array.isArray(e.events));
+});

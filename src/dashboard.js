@@ -32,7 +32,13 @@ function stats(store) {
 }
 
 function recent(store, { harness, limit = 50 } = {}) {
-  return store.entries({ harness, limit }).map((r) => {
+  // Recurring signal: a cwd appearing across many sessions (Beacon's is_recurring
+  // analog) — computed from the index, no file reads.
+  const allEntries = store.entries({});
+  const cwdCount = {};
+  for (const r of allEntries) if (r.cwd) cwdCount[r.cwd] = (cwdCount[r.cwd] || 0) + 1;
+  const scoped = harness ? allEntries.filter((r) => r.harness === harness) : allEntries;
+  return scoped.slice(0, limit).map((r) => {
     const sum = r.summary;
     const summary = typeof sum === "string" ? sum
       : (sum && typeof sum === "object" ? truncate(sum.text || sum.title || "", 200) : "");
@@ -49,7 +55,9 @@ function recent(store, { harness, limit = 50 } = {}) {
     }
     return {
       id: r.id, harness: r.harness, title: r.sourcePath || r.cwd || r.id,
-      cwd: r.cwd || "", model: r.model || null, eventCount, firstPrompt,
+      cwd: r.cwd || "", model: r.model || null, branch: r.branch || null,
+      isRecurring: !!(r.cwd && (cwdCount[r.cwd] || 0) >= 4),
+      eventCount, firstPrompt,
       startedAt: r.startedAt || r.ingestedAt || null, summary: summary || "",
     };
   });
@@ -126,7 +134,7 @@ function lenses(store, id) {
     }
     if (e.kind === "approval") approvals.push({ num, ts: e.ts, name: e.name || "approval", ok: e.ok, text: truncate(text, 500) });
     if (e.ok === false) failures.push({ num, kind: e.kind, name: e.name || "", ts: e.ts, text: truncate(text, 500) });
-    for (const r of SECURITY_RULES) if (r.re.test(hay)) security.push({ num, kind: e.kind, rule: r.rule, sev: r.sev, text: truncate(text, 300) });
+    for (const r of SECURITY_RULES) if (r.re.test(hay)) security.push({ num, kind: e.kind, rule: r.rule, sev: r.sev, category: r.category, owasp: r.owasp, text: truncate(text, 300) });
     if (e.meta && e.meta.usage) {
       const u = e.meta.usage; tokens.present = true;
       const inp = u.input || 0, out = u.output || 0, cr = u.cacheRead || 0, cw = u.cacheWrite || 0, re = u.reasoning || 0;
@@ -175,6 +183,18 @@ const CSS = [
   ".sev-high{color:var(--red)}.sev-medium{color:var(--amber)}.sev-low{color:var(--mut)}.ok{color:var(--green)}.no{color:var(--red)}",
 ].join("\n");
 
+// Around-event replay (Beacon's getTrace-around-event): a focused ±window slice.
+function replay(store, id, num, window) {
+  let trace; try { trace = store.get(id); } catch { return { ok: false, error: "session not found", sessionId: id }; }
+  const N = parseInt(num, 10);
+  if (!Number.isFinite(N)) return { ok: false, error: "num required", sessionId: id };
+  const W = Number.isFinite(parseInt(window, 10)) ? parseInt(window, 10) : 5;
+  const ev = trace.events || [];
+  const events = ev.map((e, i) => ({ num: i + 1, kind: e.kind, role: e.role, name: e.name, ts: e.ts, ok: e.ok, text: e.text }))
+    .filter((x) => Math.abs(x.num - N) <= W);
+  return { ok: true, sessionId: id, harness: trace.harness, num: N, window: W, total: ev.length, events };
+}
+
 function topnav(active) {
   const t = (href, id, label) => '<a href="' + href + '"' + (active === id ? ' class="on"' : "") + ">" + label + "</a>";
   return '<nav class="top">' + t("/", "home", "Overview") + t("/knowledge", "knowledge", "Knowledge") +
@@ -197,7 +217,7 @@ const SCRIPT = [
   'function ago(iso){if(!iso)return"";var d=(Date.now()-new Date(iso))/1000;if(d<60)return"just now";if(d<3600)return Math.floor(d/60)+"m ago";if(d<86400)return Math.floor(d/3600)+"h ago";return Math.floor(d/86400)+"d ago";}',
   'function item(it){var b=it.type==="knowledge"?"<span class=\\"badge k\\">knowledge</span>":"<span class=\\"badge\\">"+esc(it.harness||"?")+"</span>";',
   ' var href=it.type==="knowledge"?"/knowledge":(it.sessionId?("/session/"+encodeURIComponent(it.sessionId)):"#");',
-  ' var bits=[];if(it.score!=null)bits.push(it.score+" match");if(it.eventCount!=null)bits.push(it.eventCount+" events");if(it.model)bits.push(esc(it.model));',
+  ' var bits=[];if(it.score!=null)bits.push(it.score+" match");if(it.eventCount!=null)bits.push(it.eventCount+" events");if(it.model)bits.push(esc(it.model));if(it.branch)bits.push(esc(it.branch));if(it.isRecurring)bits.push("recurring");',
   ' var t=bits.join(" · ")+((bits.length||it.startedAt)?" · ":"")+esc(ago(it.startedAt||it.ingestedAt||""));',
   ' var pv=it.firstPrompt||it.summary||"";var sm=pv?"<div class=\\"sum\\">"+esc(pv)+"</div>":"";',
   ' return "<div class=\\"item\\"><div class=\\"top\\">"+b+"<a href=\\""+href+"\\"><code>"+esc(it.title)+"</code></a><span class=\\"t\\">"+t+"</span></div>"+sm+"</div>";}',
@@ -277,7 +297,8 @@ const TABS = [
   { id: "tokens", label: "Tokens" },
 ];
 
-function sessionPage(store, id, tab) {
+function sessionPage(store, id, tab, opts) {
+  opts = opts || {};
   let L;
   try { L = lenses(store, id); }
   catch (e) { return doc("Ratta — not found", topnav("home") + '<div class="wrap"><a href="/">← all sessions</a><h1>Session not found</h1><p>' + esc(id) + "</p></div>"); }
@@ -298,12 +319,22 @@ function sessionPage(store, id, tab) {
   let content = "";
   if (tab === "activity") {
     const col = { prompt: "var(--amber)", response: "var(--green)", tool: "var(--blue)", command: "var(--blue)", file: "#c58bff", approval: "var(--amber)", error: "var(--red)" };
-    content = L.activity.map((e) => {
+    const focus = opts.focus != null ? parseInt(opts.focus, 10) : null;
+    const win = opts.window != null ? parseInt(opts.window, 10) : 5;
+    let rows = L.activity;
+    let banner = "";
+    if (focus != null && Number.isFinite(focus)) {
+      rows = L.activity.filter((e) => Math.abs(e.num - focus) <= win);
+      banner = '<div style="font-size:13px;color:var(--mut);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:12px">Replay around event #' + focus + " (±" + win + ") · showing " + rows.length + " of " + L.activity.length + ' · <a href="/session/' + encodeURIComponent(m.id) + '?tab=activity" style="color:var(--amber)">show all</a></div>';
+    }
+    content = banner + (rows.map((e) => {
       const ts = e.ts ? new Date(e.ts).toISOString().replace("T", " ").slice(0, 19) : "";
-      return '<div class="ev" style="border-color:' + (col[e.kind] || "var(--line)") + '"><div class="h"><b>#' + e.num + " " + esc(e.kind) + "</b>" +
+      const isFocus = focus != null && e.num === focus;
+      const link = '<a href="/session/' + encodeURIComponent(m.id) + "?tab=activity&focus=" + e.num + '" title="Replay around this event" style="color:inherit;text-decoration:none">#' + e.num + "</a>";
+      return '<div class="ev" style="border-color:' + (col[e.kind] || "var(--line)") + (isFocus ? ";box-shadow:0 0 0 1.5px var(--amber)" : "") + '"><div class="h"><b>' + link + " " + esc(e.kind) + "</b>" +
         (e.role ? " · " + esc(e.role) : "") + (e.name ? " · " + esc(e.name) : "") + (e.ok === false ? ' · <span class="no">FAILED</span>' : "") +
         (ts ? " · " + ts : "") + '</div><pre>' + esc(e.text || "(no text)") + "</pre></div>";
-    }).join("") || '<div class="empty">no events</div>';
+    }).join("") || '<div class="empty">no events</div>');
   } else if (tab === "files") {
     content = L.files.length ? "<table><tr><th>File</th><th>Times touched</th></tr>" +
       L.files.map((f) => "<tr><td><code>" + esc(f.name) + "</code></td><td>" + f.count + "</td></tr>").join("") + "</table>"
@@ -323,8 +354,8 @@ function sessionPage(store, id, tab) {
     content = L.failures.length ? L.failures.map((f) => '<div class="item"><div class="top"><span class="badge">' + esc(f.kind) + '</span><span class="no">failed</span><span class="t">#' + f.num + " " + esc(f.name) + "</span></div>" +
       '<div class="sum">' + esc(f.text) + "</div></div>").join("") : '<div class="empty">no failures recorded</div>';
   } else if (tab === "security") {
-    content = L.security.length ? "<table><tr><th>Severity</th><th>Rule</th><th>Event</th><th>Context</th></tr>" +
-      L.security.map((s) => '<tr><td class="sev-' + s.sev + '">' + s.sev + "</td><td>" + esc(s.rule) + '</td><td>#' + s.num + " " + esc(s.kind) + "</td><td><code>" + esc(truncate(s.text, 160)) + "</code></td></tr>").join("") + "</table>"
+    content = L.security.length ? "<table><tr><th>Severity</th><th>Rule</th><th>Category</th><th>OWASP-LLM</th><th>Event</th><th>Context</th></tr>" +
+      L.security.map((s) => '<tr><td class="sev-' + s.sev + '">' + s.sev + "</td><td>" + esc(s.rule) + "</td><td>" + esc(s.category || "") + '</td><td><span style="color:var(--mut)">' + esc(s.owasp || "") + '</span></td><td>#' + s.num + " " + esc(s.kind) + "</td><td><code>" + esc(truncate(s.text, 160)) + "</code></td></tr>").join("") + "</table>"
       : '<div class="empty">no risky patterns detected (heuristic scan)</div>';
   } else if (tab === "tokens") {
     const n = (x) => (x || 0).toLocaleString("en-US");
@@ -342,7 +373,6 @@ function sessionPage(store, id, tab) {
       : '<div class="empty">Token telemetry is not captured for this harness (Ratta stores prompts/responses/tools, not per-event token counts).</div>';
   }
 
-  const opts = arguments[3] || {};
   const banner = opts.shared
     ? '<div style="font-size:12px;color:#8fe3c0;background:#24403a;border:1px solid #2f5a4f;border-radius:8px;padding:7px 11px;margin-bottom:12px">Read-only shared view — a stable link to this session.</div>'
     : "";
@@ -362,4 +392,4 @@ function sessionPage(store, id, tab) {
   return doc("Ratta — " + m.harness + " · " + m.id, topnav("home") + head);
 }
 
-module.exports = { stats, recent, search, knowledge, lenses, page, knowledgePage, sessionPage };
+module.exports = { stats, recent, search, knowledge, lenses, replay, page, knowledgePage, sessionPage };

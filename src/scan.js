@@ -11,7 +11,7 @@ function findings(store, { harness, minSeverity = "low", limit = 200 } = {}) {
     const sec = (e.agg && e.agg.security) || [];
     for (const f of sec) {
       if (security.rank(f.severity) < min) continue;
-      rows.push({ sessionId: e.id, harness: e.harness, num: f.num, kind: f.kind, rule: f.rule, severity: f.severity, text: f.text, startedAt: e.startedAt });
+      rows.push({ sessionId: e.id, harness: e.harness, num: f.num, kind: f.kind, rule: f.rule, severity: f.severity, category: f.category, owasp: f.owasp, text: f.text, startedAt: e.startedAt });
     }
   }
   rows.sort((a, b) => (security.rank(b.severity) - security.rank(a.severity)) || String(b.startedAt).localeCompare(String(a.startedAt)));

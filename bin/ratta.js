@@ -46,10 +46,14 @@ function readIndex() {
 }
 
 // Reconstruct every stored trace from the index (skipping unreadable ones).
-function loadTraces() {
+function loadTraces(opts = {}) {
   const index = readIndex();
+  let ids = Object.keys(index);
+  if (opts.harness) ids = ids.filter((id) => index[id].harness === opts.harness);
+  if (opts.limit) ids.sort((a, b) => String(index[b].startedAt || "").localeCompare(String(index[a].startedAt || "")));
+  if (opts.limit) ids = ids.slice(0, opts.limit);
   const traces = [];
-  for (const sessionId of Object.keys(index)) {
+  for (const sessionId of ids) {
     try {
       traces.push(store.get(sessionId));
     } catch {
@@ -136,7 +140,7 @@ Commands:
   traces [--harness <name>] [--limit <n>]
   show <sessionId>
   search <query>
-  distill
+  distill [--harness <name>] [--llm [--llm-url URL] [--llm-model M] [--llm-limit N]]
   knowledge [--type <workflow|error_fix|command|convention|file_hotspot>]
   status
 
@@ -612,9 +616,30 @@ function cmdSearch(args) {
   }
 }
 
-function cmdDistill() {
-  const traces = loadTraces();
-  const cards = distill(traces);
+async function cmdDistill(args) {
+  const { flags } = parseFlags(args || []);
+  const traces = loadTraces({ harness: flags.harness });
+  let cards = distill(traces);
+
+  if (flags.llm) {
+    const { distillLlm } = require("../src/distill-llm");
+    const cfg = config.load();
+    const llmCfg = (cfg.raw && cfg.raw.llm) || {};
+    const baseUrl = flags["llm-url"] || process.env.RATTA_LLM_URL || llmCfg.url || "http://127.0.0.1:8010/v1";
+    const model = flags["llm-model"] || process.env.RATTA_LLM_MODEL || llmCfg.model || "auto";
+    const apiKey = flags["llm-key"] || process.env.RATTA_LLM_KEY || llmCfg.key || "";
+    const limit = Number(flags["llm-limit"]) || 25;
+    const recent = traces.slice().sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).slice(0, limit);
+    console.log(`[llm] grading up to ${limit} recent traces via ${baseUrl} (${model})...`);
+    const llmCards = await distillLlm(recent, { baseUrl, model, apiKey, logger: (m) => console.log("  " + m) });
+    console.log(`[llm] ${llmCards.length} graded cards.`);
+    // Merge: keep heuristic coverage, add LLM-graded; an LLM card supersedes a
+    // same-title heuristic one.
+    const byKey = new Map();
+    for (const c of cards) byKey.set(c.title.toLowerCase(), c);
+    for (const c of llmCards) byKey.set(c.title.toLowerCase(), c);
+    cards = Array.from(byKey.values());
+  }
 
   const kDir = knowledgeDir();
   fs.mkdirSync(kDir, { recursive: true });
@@ -628,10 +653,16 @@ function cmdDistill() {
   }
 
   const byType = {};
-  for (const card of cards) byType[card.type] = (byType[card.type] || 0) + 1;
+  const byMethod = {};
+  for (const card of cards) {
+    byType[card.type] = (byType[card.type] || 0) + 1;
+    const m = card.method || "heuristic";
+    byMethod[m] = (byMethod[m] || 0) + 1;
+  }
 
   console.log(`Distilled ${cards.length} cards from ${traces.length} traces:`);
   for (const [type, count] of Object.entries(byType).sort()) console.log(`  ${type}: ${count}`);
+  console.log("  by method: " + Object.entries(byMethod).map(([k, v]) => `${k}=${v}`).join("  "));
 }
 
 function cmdKnowledge(args) {
@@ -688,7 +719,7 @@ function main() {
     case "traces": return cmdTraces(args.slice(1));
     case "show": return cmdShow(args.slice(1));
     case "search": return cmdSearch(args.slice(1));
-    case "distill": return cmdDistill();
+    case "distill": return cmdDistill(args.slice(1));
     case "knowledge": return cmdKnowledge(args.slice(1));
     case "status": return cmdStatus();
     default:

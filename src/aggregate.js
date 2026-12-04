@@ -21,7 +21,7 @@ function traceAggregates(trace) {
     const k = e.kind || "other";
     a.kinds[k] = (a.kinds[k] || 0) + 1;
     const hay = (e.text || "") + " " + (e.name || "");
-    if (a.security.length < 40) for (const r of security.RULES) if (r.re.test(hay)) a.security.push({ rule: r.rule, severity: r.sev, num: i + 1, kind: e.kind, text: String(e.text || "").slice(0, 120) });
+    if (a.security.length < 40) for (const r of security.RULES) if (r.re.test(hay)) a.security.push({ rule: r.rule, severity: r.sev, category: r.category, owasp: r.owasp, num: i + 1, kind: e.kind, text: String(e.text || "").slice(0, 120) });
     if (k === "prompt" && !a.firstPrompt) a.firstPrompt = String(e.text || "").slice(0, 160);
     if ((k === "tool" || k === "command") && e.name) {
       const m = MCP_RE.exec(e.name);

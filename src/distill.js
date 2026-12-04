@@ -38,9 +38,10 @@ function distill(traces) {
     return 0;
   });
 
-  // Assign deterministic IDs
+  // Assign deterministic IDs + provenance method.
   cards.forEach((card, i) => {
     card.id = `card-${String(i).padStart(4, "0")}`;
+    if (!card.method) card.method = "heuristic";
   });
 
   return cards;

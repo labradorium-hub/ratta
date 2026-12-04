@@ -8,6 +8,7 @@ const dashboard = require("./dashboard");
 const summaryMod = require("./summary");
 const tokensMod = require("./tokens");
 const scanMod = require("./scan");
+const security = require("./security");
 const share = require("./share");
 const skills = require("./skills");
 const recall = require("./recall");
@@ -180,7 +181,13 @@ function createServer({ handleMessage, token, store }) {
     if (req.method === "GET" && pathname.startsWith("/session/")) {
       const id = decodeURIComponent(pathname.slice("/session/".length));
       const tab = url.searchParams.get("tab") || "activity";
-      sendHtml(res, dashboard.sessionPage(store, id, tab));
+      const opts = { focus: url.searchParams.get("focus") || undefined, window: url.searchParams.get("window") || undefined };
+      sendHtml(res, dashboard.sessionPage(store, id, tab, opts));
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/event") {
+      const session = url.searchParams.get("session") || url.searchParams.get("id") || "";
+      sendJson(res, 200, dashboard.replay(store, session, url.searchParams.get("num"), url.searchParams.get("window")));
       return;
     }
 
@@ -209,6 +216,14 @@ function createServer({ handleMessage, token, store }) {
     if (req.method === "GET" && pathname === "/api/shares") {
       const base = "http://" + (req.headers.host || "localhost");
       sendJson(res, 200, { ok: true, shares: share.list().map((x) => ({ ...x, url: base + "/s/" + x.code })) });
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/security-rules") {
+      const bySeverity = {};
+      for (const r of security.RULES) bySeverity[r.sev] = (bySeverity[r.sev] || 0) + 1;
+      sendJson(res, 200, { ok: true, count: security.RULES.length, bySeverity,
+        rules: security.RULES.map((r) => ({ rule: r.rule, severity: r.sev, category: r.category, owasp: r.owasp, posture: r.posture })) });
       return;
     }
 

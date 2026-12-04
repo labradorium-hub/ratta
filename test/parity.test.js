@@ -60,6 +60,7 @@ test("scan.findings: cross-session severity-ranked", () => {
   assert.ok(f.length >= 1);
   assert.equal(f[0].rule, "recursive-force-delete");
   assert.equal(f[0].harness, "claude");
+  assert.match(f[0].owasp, /LLM08 Excessive Agency/); assert.equal(f[0].category, "risky-command");
 });
 
 test("skills: pluginBundle has valid manifests + SKILL.md", () => {
@@ -94,4 +95,28 @@ test("aggregate: traceAggregates computes index-only rollup fields", () => {
   assert.equal(a.failedTools, 0);
   assert.ok(Object.keys(a.mcpCounts).some((k) => /github.*create_pr/.test(k)));
   assert.ok(a.security.some((s) => s.rule === "recursive-force-delete"));
+});
+
+test("security: every rule carries severity + category + owasp + posture", () => {
+  for (const r of security.RULES) {
+    assert.ok(r.sev && r.category && r.owasp && r.posture, "missing metadata on " + r.rule);
+    assert.ok(/LLM\d\d/.test(r.owasp), "owasp must be an LLM## category: " + r.rule);
+  }
+});
+
+test("replay: around-event slice + guard", () => {
+  const r = dash.replay(store, "a", 2, 1);
+  assert.equal(r.ok, true); assert.equal(r.num, 2);
+  assert.deepEqual(r.events.map((e) => e.num), [1, 2, 3]);
+  assert.equal(r.total, 4);
+  assert.equal(dash.replay(store, "a", null).ok, false);
+  assert.equal(dash.replay(store, "nope", 1).ok, false);
+});
+
+test("recent: branch passthrough + isRecurring from index", () => {
+  const tr = []; for (let i = 0; i < 4; i++) tr.push(T({ harness: "claude", id: "c" + i, cwd: "/repo", events: [{ kind: "prompt", role: "user", text: "go", ts: 1 }] }));
+  const st2 = { entries: () => tr.map((t) => ({ id: t.sessionId, harness: t.harness, cwd: "/repo", model: t.model, startedAt: t.startedAt, branch: "feature/x", agg: traceAggregates(t) })), get: (id) => tr.find((t) => t.sessionId === id) };
+  const rows = dash.recent(st2, {});
+  assert.equal(rows[0].branch, "feature/x");
+  assert.equal(rows[0].isRecurring, true); // cwd appears 4x (>=4)
 });

@@ -10,6 +10,25 @@ function rattaHome() {
   return process.env.RATTA_HOME || path.join(os.homedir(), ".ratta");
 }
 
+// Best-effort git branch for a cwd (cheap file read, no subprocess). Handles both
+// a real .git dir and a worktree/submodule `.git` FILE pointing elsewhere.
+function readBranch(cwd) {
+  if (!cwd) return null;
+  try {
+    let git = path.join(cwd, ".git");
+    const st = fs.statSync(git);
+    if (st.isFile()) {
+      const m = /^gitdir:\s*(.+)$/im.exec(fs.readFileSync(git, "utf8"));
+      if (!m) return null;
+      git = path.resolve(cwd, m[1].trim());
+    }
+    const head = fs.readFileSync(path.join(git, "HEAD"), "utf8");
+    const ref = /^ref:\s*refs\/heads\/(.+)$/m.exec(head);
+    if (ref) return ref[1].trim().slice(0, 80);
+    return head.trim().slice(0, 12) || null; // detached: short sha
+  } catch { return null; }
+}
+
 function tracesDir() {
   return path.join(rattaHome(), "traces");
 }
@@ -107,6 +126,7 @@ function ingest(trace) {
     path: finalPath,
     sourcePath: trace.sourcePath || null,
     model: trace.model || null,
+    branch: readBranch(trace.cwd),
     searchText,
     summary,
     agg: traceAggregates(trace),
