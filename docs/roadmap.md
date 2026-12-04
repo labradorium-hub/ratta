@@ -38,7 +38,9 @@ What's shipped vs planned for Ratta as a general asset.
   install|plugin` (drop-in `~/.claude/skills` + a Beacon-style multi-runtime plugin bundle),
   and the `ratta_get` / `ratta_knowledge_context` MCP tools. All aggregate rollups read
   **precomputed per-trace index aggregates** (`src/aggregate.js`) so the overview is ~0.1s over
-  850+ traces, not a full re-read.
+  850+ traces, not a full re-read. Ingest is a **single batched index write** (`store.ingestMany`)
+  — O(n) over the corpus, not O(n²) read-rewrite-per-trace (a full `ingest all` of ~850 sessions
+  is ~50s, dominated by parsing, not index churn).
 - **Local-model distillation** (`ratta distill --llm`) — `src/llm.js` (a stdlib OpenAI-compatible
   client with a bounded recovery window) + `src/distill-llm.js` send each session's digest to a
   local engine (e.g. flash-next/Orca) with a Beacon-style rubric, and emit **graded, high-value**
